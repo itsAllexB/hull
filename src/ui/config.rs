@@ -45,6 +45,9 @@ pub struct Config {
     pub search_everywhere: bool,
     /// What the web is searched with (see `ENGINES`), or "off".
     pub search_web: String,
+    /// The apps at the top of the empty search, in order: each as "All apps" names it (a Store app's ID, a path, or the
+    /// shell's own name for a desktop app).
+    pub search_pinned: Vec<String>,
     // [weather]
     /// The place whose weather is shown ("": none, and nobody is asked), and where that is ("52.5200,13.4050").
     pub weather_place: String,
@@ -548,6 +551,7 @@ impl Default for Config {
             item_sizes: Vec::new(),
             island: list(&["timer", "event", "in-use", "codes", "shots", "agents"]),
             search_everywhere: true,
+            search_pinned: Vec::new(),
             search_web: "google".into(),
             weather_place: String::new(),
             weather_at: String::new(),
@@ -887,6 +891,7 @@ impl Config {
         o += &format!("shows = {}   # {}\n", l(&self.island), ISLAND_SHOWS.map(|i| i.0).join(", "));
         o += "\n[search]\n";
         o += &format!("everywhere = {}   # files on every disk Windows keeps an index of\nweb = {}   # {}, off\n", b(self.search_everywhere), q(&self.search_web), ENGINES.map(|e| e.0).join(", "));
+        o += &format!("pinned = {}   # apps at the top of the empty search: right-click an app there, Pin to search\n", l(&self.search_pinned));
         o += "\n[weather]\n";
         o += &format!("place = {}   # a town; \"\" = no weather, and nobody is asked\nat = {}   # where that is, found by Hull\nfahrenheit = {}\n", q(&self.weather_place), q(&self.weather_at), b(self.fahrenheit));
         o += "\n[calendar]\n";
@@ -1084,6 +1089,7 @@ impl Config {
                 ("island", "shows") => c.island = arr().into_iter().filter(|x| ISLAND_SHOWS.iter().any(|i| i.0 == x)).collect(),
                 ("search", "everywhere") => c.search_everywhere = flag(),
                 ("search", "web") if s == "off" || ENGINES.iter().any(|e| e.0 == s) => c.search_web = s,
+                ("search", "pinned") => c.search_pinned = arr(),
                 ("weather", "place") => c.weather_place = s,
                 ("weather", "at") => c.weather_at = s,
                 ("weather", "fahrenheit") => c.fahrenheit = flag(),
@@ -1480,6 +1486,7 @@ mod tests {
         c.set_item_size("clock", Size::Medium);
         c.island = vec!["media".into()];
         (c.search_everywhere, c.search_web) = (false, "off".into());
+        c.search_pinned = vec!["Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(), r"{6D809377-6AF0-444B-8957-A3773F02200E}\Notes\notes.exe".into()];
         (c.weather_place, c.weather_at, c.fahrenheit) = ("São Paulo".into(), "-23.5500,-46.6300".into(), true);
         (c.calendars, c.remind) = (vec!["https://a.example/b.ics".into(), r"C:\x\y.ics".into()], 0);
         (c.limit_emails, c.limit_folders, c.limits_off) = (true, vec![r"C:\x\.codex-work".into()], vec!["codex".into()]);

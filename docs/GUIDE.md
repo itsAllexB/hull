@@ -102,6 +102,7 @@ shows = ["timer", "event", "in-use", "codes", "shots", "agents"]  # and "media"
 [search]
 everywhere = true        # files on every disk Windows keeps an index of
 web = "google"           # google | duckduckgo | bing | brave | off
+pinned = []              # apps at the top of the empty search: right-click an app there, Pin to search
 
 [weather]
 place = ""               # empty: nobody is asked
@@ -336,6 +337,12 @@ Accounts are added and removed in Settings, under **AI limits**. Each shows its 
   Before the first Tab, and at the end of a line, left and right turn the page.
 
 ## What search finds
+
+With nothing typed, search lists all apps. A right click on an app has **Pin to search**: pinned apps show as tiles over
+that list (up to 18, six in a line), the first one chosen, so Win then Enter starts it. The palette is a line of tiles
+higher for them, or two; a third line is scrolled to, with the list, as one. The arrows go through the tiles and on into
+the list. A tile is dragged to another place among them; a right click on it unpins it or moves it left or right. With
+none pinned there is no such part.
 
 Apps, and every file and folder in your own folder (`C:\Users\you`), with Documents, Pictures and so on where they are
 somewhere else. Left out is what nobody looks for:

@@ -1,6 +1,6 @@
 //! The search palette (Start + search): one box over every app, the user's files and Hull's own commands. Opened by the dock's
 //! search button, a tap of the Win key and Win+R. Type to search, Up/Down to choose, Enter to start, Esc to close. Empty box:
-//! all apps.
+//! all apps, under the ones pinned there (a right click on an app: Pin to search), if any.
 //!
 //! It comes as a pill that widens as it lands, and the list flows down out of it, row after row; what is chosen glides from row
 //! to row, and rows that stay while something is typed move to their new places. None of it is waited for: the box has the
@@ -45,12 +45,23 @@ const FOOT: f32 = 40.0;
 /// From the panel's sides to the rows, and the room between the rows and the keys under them.
 const EDGE: f32 = 12.0;
 const GAP: f32 = 6.0;
+/// The apps pinned over the empty search: how many in a line, how high a tile and a heading are, and how many there can be.
+const COLS: usize = 6;
+const TILE: f32 = 86.0;
+const HEAD: f32 = 24.0;
+const PIN_MOST: usize = COLS * 3;
+/// As many lines of tiles show at once; a third is scrolled to.
+const LINES_SEEN: usize = 2;
 const TIMER_CARET: usize = 1;
 const TIMER_BACK: usize = 2;
 
-/// The panel with all its rows, and the most its window holds: a hair more, for when it settles.
+/// The panel with all its rows.
 const MOST_H: f32 = INPUT_H + ROW * ROWS as f32 + GAP + FOOT;
-const WINDOW_H: f32 = MOST_H + M * 2.0 + 14.0;
+
+/// The most its window holds, with `pins` tiles over the list: a hair more than the panel, for when it settles.
+fn window_height(pins: usize) -> f32 {
+    tallest(pins) + M * 2.0 + 14.0
+}
 
 /// The first result's name after each search (read by the self-test).
 pub static FIRST_RESULT: Mutex<String> = Mutex::new(String::new());
@@ -197,11 +208,19 @@ pub struct Launcher {
     pub open: bool,
     query: String,
     results: Vec<Item>,
+    /// How many of the first results are the pinned apps (over the empty box only): they show as tiles, not rows.
+    pinned: usize,
     sel: usize,
     /// The chosen command has been asked for once and wants to be again (`commands::asks_first`).
     asked: bool,
-    /// How far the list is scrolled, in DIPs.
+    /// How far what is under the box is scrolled, tiles and rows together, in DIPs.
     scroll: Tween,
+    /// A pinned tile is held by the pointer, to be put elsewhere among them.
+    grab: Option<Grab>,
+    /// The light under the chosen tile, across and down among them; and whether a tile was the chosen one when it was last
+    /// drawn (it glides between tiles only).
+    glow: (Tween, Tween),
+    lit: bool,
     /// How far it is open, and how tall the panel is now.
     t: Tween,
     tall: Tween,
@@ -227,6 +246,38 @@ pub struct Launcher {
 }
 
 impl Launcher {
+    /// What is chosen is scrolled into sight, if it was not.
+    fn in_sight(&mut self) {
+        let n = self.results.len();
+        let p = self.pinned.min(n);
+        if self.sel < n {
+            let to = scroll_for(self.scroll.target(), span_of(self.sel, p), view_height(p, n - p));
+            if (to - self.scroll.target()).abs() > 0.1 {
+                self.scroll.to(to, 170, Curve::Out);
+            }
+        }
+    }
+
+    /// The pinned tile's place the pointer is over (`at`: in the window's DIPs), with what is scrolled.
+    fn slot_under(&self, at: (f32, f32)) -> usize {
+        let p = self.pinned.min(self.results.len());
+        slot_at(at.0 - M - EDGE, at.1 - (M + INPUT_H - self.scroll.value() + HEAD), (W - EDGE * 2.0) / COLS as f32, p)
+    }
+}
+
+/// A pinned tile held by the pointer: it is a click until the pointer has gone a little way, then the tile goes with it and
+/// the others make room.
+struct Grab {
+    /// Which tile, and where it was pressed and where the pointer is now, in the window's DIPs.
+    from: usize,
+    press: (f32, f32),
+    at: (f32, f32),
+    moved: bool,
+    /// Where each tile is drawn while they make room (across and down from the first one's place), by its place before.
+    places: Vec<(Tween, Tween)>,
+}
+
+impl Launcher {
     pub fn create() -> Launcher {
         let class = gdi::register_class("HullLauncher", Some(proc_));
         let hwnd = draw::layered_popup(class, WS_EX_TOPMOST);
@@ -235,6 +286,10 @@ impl Launcher {
             open: false,
             query: String::new(),
             results: Vec::new(),
+            pinned: 0,
+            grab: None,
+            glow: (Tween::new(0.0), Tween::new(0.0)),
+            lit: false,
             sel: 0,
             asked: false,
             scroll: Tween::new(0.0),
@@ -288,7 +343,9 @@ fn open_palette(text: &str) {
             l.tall.set(INPUT_H);
         }
         l.results.clear();
+        l.pinned = 0;
         l.flow.forget();
+        (l.grab, l.lit) = (None, false);
         l.before = before;
         l.pointer = gdi::pointer();
         l.query = text.to_string();
@@ -326,6 +383,12 @@ pub fn close() {
         }
         l.t.to(0.0, 150, Curve::Out);
         l.tall.to(INPUT_H, 150, Curve::Out);
+        // A tile that was held is let go.
+        if l.grab.take().is_some() {
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
+        }
         gdi::invalidate(l.hwnd);
         gdi::invalidate(a.taskbar.hwnd);
         Some((a.launcher.hwnd, a.launcher.before))
@@ -358,10 +421,74 @@ pub fn index_changed(first: bool) {
 }
 
 /// Runs the search for the box's text.
+/// The palette's height at its highest, with `pins` tiles over the list. Pure.
+fn tallest(pins: usize) -> f32 {
+    INPUT_H + view_height(pins, ROWS) + GAP + FOOT
+}
+
+/// How high the pinned tiles are with their heading and the list's. Pure.
+fn tiles_height(pins: usize) -> f32 {
+    if pins > 0 { HEAD * 2.0 + pins.div_ceil(COLS) as f32 * TILE } else { 0.0 }
+}
+
+/// How high the part under the box is that shows, with `p` tiles over `n` rows: the palette grows by each line of tiles, up to
+/// `LINES_SEEN` of them, over as many rows as without. What is more is scrolled to, tiles and rows as one. Pure.
+fn view_height(p: usize, n: usize) -> f32 {
+    tiles_height(p.min(COLS * LINES_SEEN)) + ROW * n.clamp(1, ROWS) as f32
+}
+
+/// How high all of it is. Pure.
+fn content_height(p: usize, n: usize) -> f32 {
+    tiles_height(p) + ROW * n.max(1) as f32
+}
+
+/// From where to where the `i`th thing is in all of it, of `p` tiles and the rows under them: a tile of the first line and
+/// the first row have their heading with them. Pure.
+fn span_of(i: usize, p: usize) -> (f32, f32) {
+    if i < p {
+        let y = HEAD + (i / COLS) as f32 * TILE;
+        (if i < COLS { 0.0 } else { y }, y + TILE)
+    } else {
+        let y = tiles_height(p) + (i - p) as f32 * ROW;
+        (if i == p && p > 0 { y - HEAD } else { y }, y + ROW)
+    }
+}
+
+/// How far to scroll (from `top`) so that `span` is in sight in a part `view` high: no further than needed. Pure.
+fn scroll_for(top: f32, span: (f32, f32), view: f32) -> f32 {
+    if span.0 < top {
+        span.0
+    } else if span.1 > top + view {
+        span.1 - view
+    } else {
+        top
+    }
+}
+
+/// The tile's place the point is over (`x`, `y` from the first tile's corner; `w`: a tile's width), among `p` tiles. Pure.
+fn slot_at(x: f32, y: f32, w: f32, p: usize) -> usize {
+    let col = ((x / w).floor().max(0.0) as usize).min(COLS - 1);
+    let line = ((y / TILE).floor().max(0.0) as usize).min(p.saturating_sub(1) / COLS);
+    (line * COLS + col).min(p.saturating_sub(1))
+}
+
+/// The pinned app `a` goes to where `b` is, and those between move one along. Pure.
+fn move_pin_to(list: &mut Vec<String>, a: &str, b: &str) {
+    let at = |l: &[String], k: &str| l.iter().position(|x| x.eq_ignore_ascii_case(k));
+    if let (Some(i), Some(j)) = (at(list, a), at(list, b)) {
+        let x = list.remove(i);
+        list.insert(j, x);
+    }
+}
+
 pub fn requery() {
     let Some(q) = with_app(|a| a.launcher.query.clone()) else { return };
     let (mode, rest) = split(&q);
-    let results = find(mode, rest);
+    let mut results = find(mode, rest);
+    // Over the empty box, the pinned apps first.
+    let pins = if mode == Mode::All && rest.is_empty() { with_app(|a| pinned_entries(&a.index, &config::get().search_pinned)).unwrap_or_default() } else { Vec::new() };
+    let pinned = pins.len();
+    results.splice(0..0, pins.into_iter().map(Item::Entry));
     if let Ok(mut f) = FIRST_RESULT.lock() {
         *f = results.first().map(|i| i.name().to_string()).unwrap_or_default();
     }
@@ -373,11 +500,15 @@ pub fn requery() {
     }
     with_app(|a| {
         let l = &mut a.launcher;
-        l.going = moves(&l.results, &results, &l.going, l.scroll.target() < 1.0);
+        // Rows trade places among rows: with tiles over them, before or after, the list is a new one.
+        l.going = if l.pinned > 0 || pinned > 0 { Vec::new() } else { moves(&l.results, &results, &l.going, l.scroll.target() < 1.0) };
         l.results = results;
+        l.pinned = pinned;
         l.sel = sel;
         l.asked = false;
-        l.scroll.set((sel + 1).saturating_sub(ROWS) as f32 * ROW);
+        let p = pinned.min(l.results.len());
+        l.scroll.set(scroll_for(0.0, span_of(sel, p), view_height(p, l.results.len() - p)));
+        (l.grab, l.lit) = (None, false);
         gdi::invalidate(l.hwnd);
     });
 }
@@ -634,6 +765,94 @@ fn find(mode: Mode, q: &str) -> Vec<Item> {
     }
 }
 
+/// What a pinned app is kept by: its name in "All apps" (a Store app's ID, a path, or the shell's own name). Pure.
+fn pin_key(e: &Entry) -> &str {
+    match &e.target {
+        apps::Target::Packaged(s) | apps::Target::Path(s) | apps::Target::Shell(s) => s,
+    }
+}
+
+/// The pinned apps that are installed, in their order. Pure.
+fn pinned_entries(index: &[Entry], pins: &[String]) -> Vec<Entry> {
+    pins.iter().filter_map(|p| index.iter().find(|e| e.is_app && pin_key(e).eq_ignore_ascii_case(p)).cloned()).take(PIN_MOST).collect()
+}
+
+/// Up and Down (`delta`: one, or a page) from `sel`, among `p` tiles in lines of `COLS` and the rows under them, `n` in all:
+/// a line up or down among the tiles, from their last line to the first row, and from that row back to them. Pure.
+fn next_sel(sel: usize, delta: isize, p: usize, n: usize) -> usize {
+    if sel < p {
+        if delta < 0 {
+            return sel.checked_sub(COLS).unwrap_or(sel);
+        }
+        if sel / COLS < (p - 1) / COLS {
+            return (sel + COLS).min(p - 1);
+        }
+        return if n > p { (p + delta as usize - 1).min(n - 1) } else { sel };
+    }
+    if delta < 0 && sel == p && p > 0 {
+        return (p - 1) / COLS * COLS;
+    }
+    (sel as isize + delta).clamp(p as isize, n as isize - 1) as usize
+}
+
+/// Left and Right: among the tiles only. Pure.
+fn beside(sel: usize, delta: isize, p: usize) -> usize {
+    if sel < p { (sel as isize + delta).clamp(0, p as isize - 1) as usize } else { sel }
+}
+
+/// Two pinned apps change places. Pure.
+fn swap_pins(list: &mut [String], a: &str, b: &str) {
+    let at = |k: &str| list.iter().position(|x| x.eq_ignore_ascii_case(k));
+    if let (Some(i), Some(j)) = (at(a), at(b)) {
+        list.swap(i, j);
+    }
+}
+
+/// Pins an app over the empty search, or lets it go. The palette stays open, to show it.
+fn pin_to_search(key: String, kept: bool) {
+    if !kept && config::get().search_pinned.len() >= PIN_MOST {
+        return super::island::hint(icon::PIN, format!("Search has room for {PIN_MOST} pinned apps. Unpin one first"));
+    }
+    config::update(|c| if kept { c.search_pinned.retain(|x| !x.eq_ignore_ascii_case(&key)) } else { c.search_pinned.push(key) });
+    requery();
+}
+
+/// A pinned app changes places with the one beside it (now at `to`), and is still the chosen one.
+fn move_pin(key: String, other: String, to: usize) {
+    config::update(|c| swap_pins(&mut c.search_pinned, &key, &other));
+    requery();
+    with_app(|a| {
+        a.launcher.sel = to.min(a.launcher.results.len().saturating_sub(1));
+        a.launcher.in_sight();
+        gdi::invalidate(a.launcher.hwnd);
+    });
+}
+
+/// The tile that was dragged from the place `from` is let go over the place `to`: it is pinned there.
+fn drop_pin(from: usize, to: usize) {
+    let keys = with_app(|a| {
+        let key = |i: usize| match a.launcher.results.get(i) {
+            Some(Item::Entry(e)) if i < a.launcher.pinned => Some(pin_key(e).to_string()),
+            _ => None,
+        };
+        Some((key(from)?, key(to)?))
+    })
+    .flatten();
+    if let Some((k, o)) = keys.filter(|_| from != to) {
+        config::update(|c| move_pin_to(&mut c.search_pinned, &k, &o));
+    }
+    // Also when it stays: the tiles are drawn at their places again.
+    let top = with_app(|a| a.launcher.scroll.target()).unwrap_or(0.0);
+    requery();
+    with_app(|a| {
+        let l = &mut a.launcher;
+        l.sel = to.min(l.results.len().saturating_sub(1));
+        l.scroll.set(top);
+        l.in_sight();
+        gdi::invalidate(l.hwnd);
+    });
+}
+
 fn folder_of(e: &Entry) -> String {
     match &e.target {
         apps::Target::Path(p) => std::path::Path::new(p).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -654,7 +873,19 @@ fn picture_source(e: &Entry) -> Option<String> {
 /// A right click, the menu key or Shift+F10: the rest of what can be done with an app or a file. `at`: where on the screen.
 fn menu_for(i: usize, at: (i32, i32)) {
     use super::menu::{self, At, Entry as Row, Mark};
-    let Some(Item::Entry(e)) = with_app(|a| a.launcher.results.get(i).cloned()).flatten() else { return };
+    let Some((Item::Entry(e), left, right)) = with_app(|a| {
+        let l = &a.launcher;
+        // A pinned tile's neighbours, to change places with.
+        let tile = |j: usize| match l.results.get(j) {
+            Some(Item::Entry(x)) if i < l.pinned && j < l.pinned => Some(pin_key(x).to_string()),
+            _ => None,
+        };
+        Some((l.results.get(i).cloned()?, i.checked_sub(1).and_then(|j| tile(j)), tile(i + 1)))
+    })
+    .flatten() else { return };
+    // Any app can be pinned over the empty search.
+    let key = e.is_app.then(|| pin_key(&e).to_string());
+    let kept = key.as_ref().is_some_and(|k| config::get().search_pinned.iter().any(|x| x.eq_ignore_ascii_case(k)));
     // Programs can be started with more rights; a Store app has no program of its own to name.
     let program: Option<(String, String)> = match (&e.link, &e.target) {
         (_, apps::Target::Packaged(_)) => None,
@@ -678,6 +909,15 @@ fn menu_for(i: usize, at: (i32, i32)) {
     if pin.is_some() {
         v.push(Row::item(3, if pinned { icon::UNPIN } else { icon::PIN }, if pinned { "Unpin from dock" } else { "Pin to dock" }));
     }
+    if key.is_some() {
+        v.push(Row::item(7, if kept { icon::UNPIN } else { icon::PIN }, if kept { "Unpin from search" } else { "Pin to search" }));
+    }
+    if left.is_some() {
+        v.push(Row::item(8, icon::CHEVRON_LEFT, "Move left"));
+    }
+    if right.is_some() {
+        v.push(Row::item(9, icon::CHEVRON_RIGHT, "Move right"));
+    }
     if path.is_some() {
         v.push(Row::item(4, icon::FOLDER, "Show in folder"));
         v.push(Row::item(5, icon::CLIPBOARD, "Copy its path"));
@@ -688,7 +928,8 @@ fn menu_for(i: usize, at: (i32, i32)) {
     }
     let head = (e.name.clone(), if e.is_app { "App".to_string() } else { folder_of(&e) }, Some(Mark::Icon(if e.is_app { icon::WINDOW } else { icon::FOLDER })));
     menu::open(head, v, At::Point(at.0, at.1), move |pick| {
-        if pick != 3 {
+        // Pinning keeps the palette open: what changed shows there.
+        if !matches!(pick, 3 | 7 | 8 | 9) {
             close();
         }
         match (pick, path) {
@@ -709,6 +950,21 @@ fn menu_for(i: usize, at: (i32, i32)) {
                 }
             }
             (6, _) => uninstall(e, at),
+            (7, _) => {
+                if let Some(k) = key {
+                    pin_to_search(k, kept);
+                }
+            }
+            (8, _) => {
+                if let (Some(k), Some(o)) = (key, left) {
+                    move_pin(k, o, i - 1);
+                }
+            }
+            (9, _) => {
+                if let (Some(k), Some(o)) = (key, right) {
+                    move_pin(k, o, i + 1);
+                }
+            }
             _ => {}
         }
     }, || unsafe {
@@ -747,6 +1003,34 @@ fn copy_selected() {
 pub fn second_row(a: &App) -> Option<(i32, i32)> {
     let l = &a.launcher;
     l.rows.get(1).map(|(r, _)| (l.surf.px(r.x + r.w / 2.0), l.surf.px(r.y + r.h / 2.0)))
+}
+
+/// Screenshot mode: the first `n` apps, as pins are kept.
+pub fn shot_pins(n: usize) -> Vec<String> {
+    with_app(|a| a.index.iter().filter(|e| e.is_app).take(n).map(|e| pin_key(e).to_string()).collect()).unwrap_or_default()
+}
+
+/// Screenshot mode: scrolled this far.
+pub fn shot_scroll(to: f32) {
+    with_app(|a| {
+        a.launcher.scroll.set(to);
+        gdi::invalidate(a.launcher.hwnd);
+    });
+}
+
+/// Screenshot mode: the pinned tile `from` is held over the place `to`, the others having made room.
+pub fn shot_hold(from: usize, to: usize) {
+    with_app(|a| {
+        let l = &mut a.launcher;
+        let tw = (W - EDGE * 2.0) / COLS as f32;
+        let middle = |i: usize| (M + EDGE + (i % COLS) as f32 * tw + tw / 2.0, M + INPUT_H + HEAD + (i / COLS) as f32 * TILE + TILE / 2.0);
+        let place = |i: usize| (Tween::new((i % COLS) as f32 * tw), Tween::new((i / COLS) as f32 * TILE));
+        let p = l.pinned.min(l.results.len());
+        // As they are once they have glided: those between the two places one along.
+        let places = (0..p).map(|k| place(if from < to && k > from && k <= to { k - 1 } else if to < from && k >= to && k < from { k + 1 } else { k })).collect();
+        l.grab = Some(Grab { from, press: middle(from), at: (middle(to).0 - 14.0, middle(to).1 + 10.0), moved: true, places });
+        gdi::invalidate(l.hwnd);
+    });
 }
 
 /// Screenshot mode: Enter on a command that asks first (never on another).
@@ -842,15 +1126,20 @@ fn move_sel(delta: isize) {
         if n == 0 {
             return;
         }
-        l.sel = (l.sel as isize + delta).clamp(0, n as isize - 1) as usize;
+        let p = l.pinned.min(n);
+        l.sel = next_sel(l.sel, delta, p, n);
         l.asked = false;
-        let top = l.scroll.target();
-        let (y0, y1) = (l.sel as f32 * ROW, (l.sel + 1) as f32 * ROW);
-        if y0 < top {
-            l.scroll.to(y0, 170, Curve::Out);
-        } else if y1 > top + ROWS as f32 * ROW {
-            l.scroll.to(y1 - ROWS as f32 * ROW, 170, Curve::Out);
-        }
+        l.in_sight();
+        gdi::invalidate(l.hwnd);
+    });
+}
+
+/// Left and Right, among the pinned tiles.
+fn move_side(delta: isize) {
+    with_app(|a| {
+        let l = &mut a.launcher;
+        l.sel = beside(l.sel, delta, l.pinned.min(l.results.len()));
+        l.in_sight();
         gdi::invalidate(l.hwnd);
     });
 }
@@ -897,9 +1186,15 @@ fn paint(a: &mut App, part: Option<R>) {
         }
         return;
     }
-    let n = l.results.len();
-    let shown = n.clamp(1, ROWS);
-    let whole = INPUT_H + ROW * shown as f32 + GAP + FOOT;
+    let all = l.results.len();
+    // The pinned apps' tiles, in lines over the rows, each part under its heading.
+    let p = l.pinned.min(all);
+    let tiles: Vec<Item> = l.results.iter().take(p).cloned().collect();
+    let over = tiles_height(p);
+    let n = all - p;
+    // What shows under the box, and all there is: tiles and rows are scrolled as one.
+    let (view_h, total) = (view_height(p, n), content_height(p, n));
+    let whole = INPUT_H + view_h + GAP + FOOT;
     if l.open && (l.tall.target() - whole).abs() > 0.5 {
         l.tall.to(whole, if l.tall.value() <= INPUT_H { 400 } else { 280 }, Curve::Settle);
     }
@@ -915,14 +1210,55 @@ fn paint(a: &mut App, part: Option<R>) {
     let corner = round::PANEL + (INPUT_H / 2.0 - round::PANEL) * pill;
     // The list and the keys under it are there as far as the panel has come down.
     let under = ((h - INPUT_H - 6.0) / FOOT).clamp(0.0, 1.0);
-    let sc = l.scroll.value();
-    let first = (sc / ROW).floor().max(0.0) as usize;
-    let frac = sc - first as f32 * ROW;
-    if n == 0 {
+    let sc = l.scroll.value().clamp(0.0, (total - view_h).max(0.0));
+    // The first row that shows.
+    let first = ((sc - over) / ROW).floor().max(0.0) as usize;
+    // The light under what is chosen: down the rows it flows; among the tiles it glides, across and down (in tiles). Between
+    // the two it is there at once.
+    if l.sel < p {
         l.flow.forget();
+        let to = ((l.sel % COLS) as f32, (l.sel / COLS) as f32);
+        if l.lit {
+            l.glow.0.to(to.0, 90, Curve::Out);
+            l.glow.1.to(to.1, 90, Curve::Out);
+        } else {
+            l.glow.0.set(to.0);
+            l.glow.1.set(to.1);
+        }
+        l.lit = true;
     } else {
-        l.flow.go(l.sel as f32 * ROW, ROW);
+        l.lit = false;
+        if n == 0 {
+            l.flow.forget();
+        } else {
+            l.flow.go(over + (l.sel - p) as f32 * ROW, ROW);
+        }
     }
+    let (gx, gy) = (l.glow.0.value(), l.glow.1.value());
+    let mut gliding = !l.glow.0.done() || !l.glow.1.done();
+    // A tile that is dragged: the others make room where it is over, each gliding to its new place; it goes with the pointer.
+    let tw = (W - EDGE * 2.0) / COLS as f32;
+    let over_slot = l.grab.as_ref().filter(|g| g.moved).map(|g| l.slot_under(g.at));
+    let held: Option<(usize, (f32, f32), Vec<(f32, f32)>)> = match (&mut l.grab, over_slot) {
+        (Some(g), Some(to)) if g.from < p => {
+            let mut order: Vec<usize> = (0..p).filter(|k| *k != g.from).collect();
+            order.insert(to.min(order.len()), g.from);
+            if g.places.len() != p {
+                g.places = (0..p).map(|k| (Tween::new((k % COLS) as f32 * tw), Tween::new((k / COLS) as f32 * TILE))).collect();
+            }
+            for (j, k) in order.iter().enumerate() {
+                let want = ((j % COLS) as f32 * tw, (j / COLS) as f32 * TILE);
+                let t = &mut g.places[*k];
+                if (t.0.target(), t.1.target()) != want {
+                    t.0.to(want.0, 140, Curve::Out);
+                    t.1.to(want.1, 140, Curve::Out);
+                }
+            }
+            gliding |= g.places.iter().any(|t| !t.0.done() || !t.1.done());
+            Some((g.from, (g.at.0 - g.press.0, g.at.1 - g.press.1), g.places.iter().map(|t| (t.0.value(), t.1.value())).collect()))
+        }
+        _ => None,
+    };
     let (light, arrive, going, sign) = (l.flow.seen(), l.arrive, l.going.clone(), l.sign.value());
     let query = l.query.clone();
     let mode = split(&query).0;
@@ -931,10 +1267,14 @@ fn paint(a: &mut App, part: Option<R>) {
     let caret_x = &mut l.caret_x;
     let mut caret_at = R::default();
     let (sel, asked, before) = (l.sel, l.asked, l.before);
-    let results: Vec<Item> = l.results.iter().skip(first).take(ROWS + 1).cloned().collect();
-    let list = R::new(panel.x, M + INPUT_H, panel.w, (h - INPUT_H - GAP - FOOT).clamp(0.0, ROW * ROWS as f32));
+    let results: Vec<Item> = l.results.iter().skip(p + first).take((view_h / ROW) as usize + 2).cloned().collect();
+    let list = R::new(panel.x, M + INPUT_H, panel.w, (h - INPUT_H - GAP - FOOT).clamp(0.0, view_h));
     // How far down it goes once the panel has come down.
-    let lowest = list.y + (l.tall.target() - INPUT_H - GAP - FOOT).clamp(0.0, ROW * ROWS as f32);
+    let lowest = list.y + (l.tall.target() - INPUT_H - GAP - FOOT).clamp(0.0, view_h);
+    // Where all of it begins, and the rows in it.
+    let (top, ly) = (list.y - sc, list.y - sc + over);
+    // The window is as high as the panel can get with the apps that are pinned.
+    let window_h = window_height(config::get().search_pinned.len().min(PIN_MOST));
     // What is looked for in what was copied, to mark it there.
     let copied = if mode == Mode::Clipboard { look::lower(split(&query).1) } else { String::new() };
     let rich = matches!(l.results.get(sel), Some(Item::Clip(e, _)) if e.body.is_rich());
@@ -989,8 +1329,25 @@ fn paint(a: &mut App, part: Option<R>) {
         if under <= 0.0 {
             return;
         }
-        // Results, scrolled by pixels and clipped to the list.
-        let mut y = list.y - frac;
+        // What of a tile is in sight: where the pointer finds it.
+        let seen = |r: R| {
+            let (y0, y1) = (r.y.max(list.y), r.bottom().min(lowest));
+            (y1 > y0).then(|| R::new(r.x, y0, r.w, y1 - y0))
+        };
+        let tile = |c: &mut draw::Canvas, item: &Item, r: R, on: bool| {
+            let name = item.name();
+            let ib = R::new(r.cx() - 16.0, r.y + 10.0, 32.0, 32.0);
+            match picture_of(item) {
+                Icon::Ready(pic) => c.picture(&pic, ib.x, ib.y, ib.w, 1.0),
+                Icon::Coming => c.rrect(ib.x, ib.y, ib.w, ib.h, round::ROW, theme::fill()),
+                Icon::None => c.letter_tile(name, ib, round::ROW),
+            }
+            // The name has two lines, from the top: a long one goes on under itself before it is cut.
+            c.text(name, r.x + 6.0, r.y + 46.0, r.w - 12.0, 32.0, &Text::new(11.5, theme::text()).w(if on { 500 } else { 400 }).center().wrap());
+        };
+
+        // Tiles and rows, scrolled by pixels as one and clipped to their part.
+        let mut y = ly + first as f32 * ROW;
         if results.is_empty() {
             let msg = match mode {
                 Mode::Calc => "Type a sum",
@@ -1001,26 +1358,62 @@ fn paint(a: &mut App, part: Option<R>) {
                 _ if indexing => "Indexing apps and files…",
                 _ => "No results",
             };
-            c.veiled(under, |c| c.text(msg, panel.x, list.y, panel.w, ROW, &Text::new(13.0, theme::muted()).center()));
+            c.veiled(under, |c| c.text(msg, panel.x, ly, panel.w, ROW, &Text::new(13.0, theme::muted()).center()));
         }
-        c.scrolled(list, sc, n as f32 * ROW - list.h - sc, |c| {
-            if n > 0 {
+        c.scrolled(list, sc, total - list.h - sc, |c| {
+            if p > 0 {
+                // The tiles come with the first row, in a panel that is still widening.
+                let come = arrive.of(0);
+                let tw = (panel.w - EDGE * 2.0) / COLS as f32;
+                let (x0, y0) = (panel.x + EDGE, top + HEAD + 18.0 * (1.0 - come));
+                let place = |j: usize| R::new(x0 + (j % COLS) as f32 * tw, y0 + (j / COLS) as f32 * TILE, tw, TILE);
+                if held.is_none() {
+                    rows.extend((0..p).filter_map(|j| seen(place(j)).map(|s| (s, j))));
+                }
+                c.veiled(come, |c| {
+                    let ht = Text::new(11.5, theme::muted()).w(600);
+                    c.text("Pinned", x0 + 10.0, y0 - HEAD, 200.0, HEAD, &ht);
+                    c.text("All apps", x0 + 10.0, y0 + over - HEAD * 2.0, 200.0, HEAD, &ht);
+                    let light = |c: &mut draw::Canvas, x: f32, y: f32| c.rrect(x + 2.0, y + 2.0, tw - 4.0, TILE - 4.0, round::ROW, theme::fill_sel());
+                    match &held {
+                        None => {
+                            if sel < p {
+                                light(c, x0 + gx * tw, y0 + gy * TILE);
+                            }
+                            for (j, item) in tiles.iter().enumerate() {
+                                tile(c, item, place(j), j == sel);
+                            }
+                        }
+                        // The others where they have got to; the one that is held over them, where the pointer has it.
+                        Some((from, by, places)) => {
+                            for (k, item) in tiles.iter().enumerate().filter(|(k, _)| k != from) {
+                                tile(c, item, R::new(x0 + places[k].0, y0 + places[k].1, tw, TILE), false);
+                            }
+                            let r = place(*from);
+                            let r = R::new(r.x + by.0, r.y + by.1, tw, TILE);
+                            light(c, r.x, r.y);
+                            tile(c, &tiles[*from], r, true);
+                        }
+                    }
+                });
+            }
+            if n > 0 && sel >= p && held.is_none() {
                 // Thinner while it is stretched, as a drop is.
                 let (at, len) = light;
                 let thin = ((len - ROW) * 0.05).clamp(0.0, 5.0);
-                let seen = arrive.of(sel.saturating_sub(first));
+                let seen = arrive.of((sel - p).saturating_sub(first));
                 c.rrect(panel.x + EDGE + thin, list.y - sc + at, panel.w - EDGE * 2.0 - thin * 2.0, len, round::ROW, theme::fill_sel().alpha(seen));
             }
             for (i, item) in results.iter().enumerate() {
-                let idx = first + i;
+                let idx = p + first + i;
                 let (off, seen) = going.get(idx).map_or((0.0, 1.0), |g| (g.0.value(), g.1.value()));
                 let here = arrive.of(i);
                 // Where it is going to be: that is what a click means.
                 let place = R::new(panel.x + EDGE, y, panel.w - EDGE * 2.0, ROW);
                 let r = R::new(place.x, y + off + 18.0 * (1.0 - here) + 5.0 * (1.0 - seen), place.w, ROW);
-                let on = idx == sel;
+                let on = idx == sel && held.is_none();
                 y += ROW;
-                if place.cy() > list.y && place.cy() < lowest {
+                if place.cy() > list.y && place.cy() < lowest && held.is_none() {
                     rows.push((place, idx));
                 }
                 c.veiled(here * seen, |c| {
@@ -1123,8 +1516,7 @@ fn paint(a: &mut App, part: Option<R>) {
             }
         });
         // Where in the list: a thin bar, only while there is more than fits.
-        if n > ROWS {
-            let total = n as f32 * ROW;
+        if total > view_h + 0.5 {
             let th = (list.h * list.h / total).max(24.0);
             let ty = list.y + (list.h - th) * (sc / (total - list.h)).clamp(0.0, 1.0);
             c.rrect(panel.right() - 7.5, ty + 2.0, 3.0, th - 4.0, 1.5, theme::fill_hover().alpha(2.0 * under * k.clamp(0.0, 1.0)));
@@ -1147,7 +1539,7 @@ fn paint(a: &mut App, part: Option<R>) {
         l.surf.patch(p, picture_);
         return;
     }
-    l.surf.draw(W + M * 2.0, WINDOW_H, picture_);
+    l.surf.draw(W + M * 2.0, window_h, picture_);
     if l.open {
         l.rows = rows;
     }
@@ -1155,7 +1547,7 @@ fn paint(a: &mut App, part: Option<R>) {
     let up = l.surf.px(12.0 * (1.0 - k));
     l.surf.present(l.origin.0, l.origin.1 - up, (k * 1.5).clamp(0.0, 1.0));
     l.going.retain(|_| going.iter().any(|g| !g.0.done() || !g.1.done()));
-    let moving = [&l.t, &l.tall, &l.scroll, &l.sign, &l.caret_x].iter().any(|t| !t.done()) || l.flow.moving() || l.arrive.moving() || !l.going.is_empty();
+    let moving = [&l.t, &l.tall, &l.scroll, &l.sign, &l.caret_x].iter().any(|t| !t.done()) || l.flow.moving() || l.arrive.moving() || !l.going.is_empty() || gliding;
     l.caret_at = (!moving).then_some(caret_at);
     if moving {
         anim::frame(l.hwnd);
@@ -1213,6 +1605,7 @@ pub fn warm(a: &mut App) {
     render(a);
     a.launcher.open = false;
     a.launcher.t.set(0.0);
+    a.launcher.lit = false;
     a.launcher.surf.rest();
 }
 
@@ -1251,6 +1644,43 @@ mod more_tests {
     use super::*;
 
     #[test]
+    fn pinned_apps_come_first_and_keys_go_through_them() {
+        let app = |name: &str, target: &str| Entry { name: name.into(), target: apps::classify(target), is_app: true, link: None };
+        let index = vec![app("Calc", "Calc_1!App"), app("Paint", r"{6D80}\Paint\paint.exe"), app("Notes", r"C:\n\notes.exe")];
+        let pins: Vec<String> = ["c:\\N\\NOTES.exe", "Gone_1!App", "calc_1!app"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(pinned_entries(&index, &pins).iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Notes", "Calc"], "in the pins' order; one that is gone waits");
+        assert!(pinned_entries(&index, &[]).is_empty());
+        // The palette grows by a line of tiles, and by a second; a third is scrolled to, with the rows.
+        assert_eq!([view_height(0, 200), view_height(1, 200), view_height(COLS, 200), view_height(COLS + 1, 200), view_height(PIN_MOST, 200)], [320.0, 454.0, 454.0, 540.0, 540.0]);
+        assert_eq!([view_height(0, 0), view_height(0, 3), content_height(0, 3), content_height(PIN_MOST, 200)], [40.0, 120.0, 120.0, 48.0 + 3.0 * TILE + 8000.0]);
+        assert_eq!([tallest(0), tallest(1), tallest(7), tallest(18)], [MOST_H, 556.0, 642.0, 642.0]);
+        // Where things are in all of it (18 tiles), and how far it is scrolled to show them.
+        assert_eq!([span_of(0, 18), span_of(6, 18), span_of(17, 18), span_of(18, 18), span_of(19, 18)], [(0.0, 110.0), (110.0, 196.0), (196.0, 282.0), (282.0, 346.0), (346.0, 386.0)]);
+        assert_eq!(span_of(2, 0), (80.0, 120.0), "rows alone");
+        assert_eq!([scroll_for(0.0, (0.0, 110.0), 540.0), scroll_for(0.0, (560.0, 600.0), 540.0), scroll_for(300.0, (110.0, 196.0), 540.0), scroll_for(60.0, (100.0, 140.0), 540.0)], [0.0, 60.0, 110.0, 60.0]);
+        // The place the pointer is over, among eight tiles 100 wide: past the ends it is the nearest.
+        assert_eq!([slot_at(10.0, 10.0, 100.0, 8), slot_at(250.0, 10.0, 100.0, 8), slot_at(950.0, 10.0, 100.0, 8), slot_at(150.0, 100.0, 100.0, 8), slot_at(550.0, 100.0, 100.0, 8), slot_at(-5.0, 400.0, 100.0, 8)], [0, 2, 5, 7, 7, 6]);
+        let mut d: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        move_pin_to(&mut d, "A", "c");
+        assert_eq!(d, ["b", "c", "a", "d"], "to where the other was, those between one along");
+        move_pin_to(&mut d, "d", "b");
+        move_pin_to(&mut d, "c", "gone");
+        assert_eq!(d, ["d", "b", "c", "a"]);
+        // Eight tiles (six and two) over ten rows.
+        let (p, n) = (8, 18);
+        assert_eq!([next_sel(0, 1, p, n), next_sel(1, 1, p, n), next_sel(5, 1, p, n)], [6, 7, 7], "down a line, to the last tile when the line is short");
+        assert_eq!([next_sel(6, 1, p, n), next_sel(7, 5, p, n), next_sel(8, 1, p, n), next_sel(17, 1, p, n)], [8, 12, 9, 17], "from the last line into the rows");
+        assert_eq!([next_sel(8, -1, p, n), next_sel(9, -1, p, n), next_sel(6, -1, p, n), next_sel(3, -1, p, n)], [6, 8, 0, 3], "and back");
+        assert_eq!([next_sel(0, 1, 0, 3), next_sel(0, -1, 0, 3), next_sel(2, 8, 0, 3)], [1, 0, 2], "with no tiles, as before");
+        assert_eq!(next_sel(2, 1, 3, 3), 2, "tiles and nothing under them");
+        assert_eq!([beside(0, -1, p), beside(0, 1, p), beside(7, 1, p), beside(9, 1, p)], [0, 1, 7, 9]);
+        let mut v: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        swap_pins(&mut v, "C", "a");
+        swap_pins(&mut v, "b", "not there");
+        assert_eq!(v, ["c", "b", "a"]);
+    }
+
+    #[test]
     fn addresses_are_told_from_files() {
         for yes in ["github.com", "github.com/vyeos/hull", "https://localhost:3000", "news.bbc.co.uk?x=1"] {
             assert!(is_address(yes), "{yes}");
@@ -1271,6 +1701,8 @@ mod more_tests {
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let ctrl = || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
     let shift = || unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    // Whether a pinned tile is the chosen one.
+    let on_tile = || with_app(|a| a.launcher.sel < a.launcher.pinned).unwrap_or(false);
     // On its way out it takes nothing any more.
     if matches!(msg, WM_KEYDOWN | WM_CHAR | WM_SYSKEYDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEACTIVATE) && !with_app(|a| a.launcher.open).unwrap_or(true) {
         return if msg == WM_MOUSEACTIVATE { LRESULT(MA_NOACTIVATE as isize) } else { LRESULT(0) };
@@ -1287,6 +1719,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 0x28 => move_sel(1),
                 0x21 => move_sel(-(ROWS as isize)),
                 0x22 => move_sel(ROWS as isize),
+                0x25 if on_tile() => move_side(-1),
+                0x27 if on_tile() => move_side(1),
                 0x0D => start_selected(shift()),
                 0x5D => menu_of_selected(),
                 0x1B => close(),
@@ -1318,8 +1752,53 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            let (x, y) = util::lparam_point(lparam);
+            // A pinned tile is held: let go at once it is a click, taken along it changes its place.
+            let held = with_app(|a| {
+                let l = &mut a.launcher;
+                let at = l.surf.dip(x, y);
+                // Not of one that is on its way out.
+                let from = l.rows.iter().find(|(r, i)| l.open && *i < l.pinned && r.contains(at.0, at.1))?.1;
+                l.sel = from;
+                l.grab = Some(Grab { from, press: at, at, moved: false, places: Vec::new() });
+                Some(())
+            })
+            .flatten();
+            if held.is_some() {
+                unsafe {
+                    windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            // Taken away (another window came): what was held is where it was.
+            with_app(|a| {
+                if a.launcher.grab.take().is_some() {
+                    gdi::invalidate(hwnd);
+                }
+            });
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = util::lparam_point(lparam);
+            let held = with_app(|a| {
+                let l = &mut a.launcher;
+                let at = l.surf.dip(x, y);
+                let g = l.grab.as_mut()?;
+                g.at = at;
+                // A few points first: a click may slip.
+                g.moved |= (at.0 - g.press.0).hypot(at.1 - g.press.1) > 5.0;
+                if g.moved {
+                    gdi::invalidate(hwnd);
+                }
+                Some(())
+            })
+            .flatten();
+            if held.is_some() {
+                return LRESULT(0);
+            }
             let at = gdi::pointer();
             with_app(|a| {
                 if std::mem::replace(&mut a.launcher.pointer, at) == at {
@@ -1338,6 +1817,22 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         WM_LBUTTONUP => {
             let (x, y) = util::lparam_point(lparam);
+            // A tile that was taken along is let go where it is; one that was not is clicked.
+            let dropped = with_app(|a| {
+                let l = &mut a.launcher;
+                let g = l.grab.take()?;
+                Some(g.moved.then(|| (g.from, l.slot_under(g.at))))
+            })
+            .flatten();
+            if let Some(moved) = dropped {
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+                if let Some((from, to)) = moved {
+                    drop_pin(from, to);
+                    return LRESULT(0);
+                }
+            }
             // The one that is clicked, also when the pointer lay there before the list came.
             let on_row = with_app(|a| {
                 let l = &mut a.launcher;
@@ -1388,7 +1883,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let delta = util::hiword(wparam.0) as i16 as f32;
             with_app(|a| {
                 let l = &mut a.launcher;
-                let max = (l.results.len().saturating_sub(ROWS)) as f32 * ROW;
+                let n = l.results.len();
+                let p = l.pinned.min(n);
+                let max = (content_height(p, n - p) - view_height(p, n - p)).max(0.0);
                 let to = (l.scroll.target() - delta / 120.0 * ROW).clamp(0.0, max);
                 l.scroll.to(to, 180, Curve::Out);
                 gdi::invalidate(hwnd);

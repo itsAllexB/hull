@@ -1119,10 +1119,25 @@ fn search_steps() -> Vec<Step> {
         .into_iter()
         .map(|(n, t)| step_(&[(Win::Launcher, &format!("search-{n}"))], move || super::launcher::open_with(t)))
         .collect();
+    // Nothing typed, with apps pinned over the list: fourteen of them, so two lines show and a third is scrolled to; then
+    // scrolled a little, tiles and rows as one; then the second tile held over the fifth one's place.
+    v.insert(0, step_(&[(Win::Launcher, "search-pinned")], || {
+        let pins = super::launcher::shot_pins(14);
+        look(move |c| c.search_pinned = pins.clone())();
+        super::launcher::open_with("");
+    }));
+    v.insert(1, step_(&[(Win::Launcher, "search-pinned-scrolled")], || super::launcher::shot_scroll(150.0)));
+    v.insert(2, step_(&[(Win::Launcher, "search-pinned-held")], || {
+        super::launcher::shot_scroll(0.0);
+        super::launcher::shot_hold(1, 4);
+    }));
     // Asked for once: its row wants Enter again.
     v.push(step_(&[], || super::launcher::open_with("reboot")));
     v.push(step_(&[(Win::Launcher, "search-asks")], super::launcher::shot_enter));
-    v.push(step_(&[], super::launcher::close));
+    v.push(step_(&[], || {
+        super::launcher::close();
+        look(|_| {})();
+    }));
     v
 }
 
