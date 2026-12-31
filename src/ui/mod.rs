@@ -53,6 +53,7 @@ pub mod menu;
 pub mod pins;
 pub mod popup;
 pub mod screens;
+pub mod shade;
 pub mod power_menu;
 pub mod trayhold;
 pub mod traysync;

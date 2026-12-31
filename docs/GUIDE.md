@@ -249,6 +249,9 @@ the theme's corners too.
   it has only pictures.
 - **Items** go in seven places: the bar's left, centre and right, the dock's two sides, and its two far ends (Settings >
   Layout, dragging, or `hull items`).
+- A floating dock at the bottom has its **whole shadow** while nothing lies above it. The shadow reaches a little past
+  the dock's strip, in a layer of its own that clicks go through; over a window that is maximized or lies against the
+  dock, that part fades away, and the shadow ends where the window begins.
 - A dock or bar with **nothing on it** is hidden, and Settings says so. It comes out while something is dragged, with a
   place to drop it.
 - A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock

@@ -1235,6 +1235,16 @@ unsafe fn target_on(bits: *mut u8, w: i32, h: i32, scale: f32) -> Option<ID2D1Re
 const SHADOW_REACH: f32 = 22.0;
 const SHADOW_DROP: f32 = 5.0;
 
+/// How far a panel's shadow reaches past its sides.
+pub fn shadow_reach() -> f32 {
+    SHADOW_REACH
+}
+
+/// How far it reaches above the panel (it falls a little down).
+pub fn shadow_above() -> f32 {
+    SHADOW_REACH - SHADOW_DROP
+}
+
 /// How dark a shadow is `d` of its reach away from what casts it (0: at its side, 1: where it ends). A cube falls off as a blur
 /// does, and ends with no line to be seen. Pure.
 fn shade(d: f32) -> f32 {

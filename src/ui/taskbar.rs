@@ -26,6 +26,8 @@ use crate::sys::{self, tasks::{Picture, Task}, tray};
 use crate::util;
 
 pub const TIMER_TICK: usize = 1;
+/// Looks at the windows while a dock's shadow reaches past the dock (`shade`).
+const TIMER_SHADE: usize = 47;
 pub const TIMER_QUIT: usize = 2;
 pub const TIMER_TASKS: usize = 3;
 /// Once, after the screens changed.
@@ -45,10 +47,16 @@ pub fn visible_thickness() -> f32 {
 
 /// One of the dock's islands. Along the bottom its shadow falls off the screen; elsewhere it would be cut where the dock's
 /// window ends, so it stays close.
-fn dock_panel(c: &mut draw::Canvas, r: R, edge: Edge) {
+fn dock_panel(c: &mut draw::Canvas, r: R, edge: Edge, whole: &mut Vec<(R, f32)>) {
     // What is lit on it lies 6 further in, and its corners go with these (`draw::dock_round`).
     let k = draw::dock_island(r.w, r.h);
-    if edge == Edge::Bottom { c.panel(r.x, r.y, r.w, r.h, k) } else { c.panel_close(r.x, r.y, r.w, r.h, k) }
+    if edge == Edge::Bottom {
+        c.panel(r.x, r.y, r.w, r.h, k);
+        // Its shadow reaches above the dock's window too: `shade` has that part.
+        whole.push((r, k));
+    } else {
+        c.panel_close(r.x, r.y, r.w, r.h, k)
+    }
 }
 
 /// Between the dock and the screen's edge.
@@ -179,6 +187,8 @@ pub struct DockView {
     pressed: Option<Hit>,
     lift: HashMap<isize, Tween>,
     pub surf: Surface,
+    /// The part of its shadow that reaches past its window.
+    shade: super::shade::Shade,
     hidden_for_fullscreen: bool,
     /// Its strip on the screen while it shows, and its window's corner then (higher, with room for tiles to grow), in pixels.
     pub rest: RECT,
@@ -301,6 +311,7 @@ impl DockView {
             hover: None,
             pressed: None,
             lift: HashMap::new(),
+            shade: super::shade::Shade::new(),
             surf: Surface::new(hwnd),
             hidden_for_fullscreen: false,
             rest: RECT::default(),
@@ -320,6 +331,8 @@ impl DockView {
 pub struct Taskbar {
     /// The main screen's dock window (also the UI thread's main window).
     pub hwnd: HWND,
+    /// The windows are looked at for the docks' shadows (`TIMER_SHADE` runs).
+    shade_looks: bool,
     pub shell: bool,
     pub tasks: Vec<Task>,
     /// One per screen with a dock; the main one first.
@@ -380,6 +393,7 @@ impl Taskbar {
         Taskbar {
             hwnd,
             shell,
+            shade_looks: false,
             tasks: Vec::new(),
             views: vec![DockView::new(hwnd, gdi::screen())],
             away: None,
@@ -867,6 +881,31 @@ fn render(a: &mut App) {
     for i in 0..a.taskbar.views.len() {
         render_view(a, i);
     }
+    // While a shadow reaches past a dock's window, the windows are looked at: it is not for a window that lies there.
+    let wanted = a.taskbar.views.iter().any(|v| v.shade.wanted());
+    if wanted != std::mem::replace(&mut a.taskbar.shade_looks, wanted) {
+        unsafe {
+            if wanted {
+                let _ = SetTimer(Some(a.taskbar.hwnd), TIMER_SHADE, super::shade::LOOK_MS, None);
+            } else {
+                let _ = KillTimer(Some(a.taskbar.hwnd), TIMER_SHADE);
+            }
+        }
+    }
+}
+
+/// Looks whether a window lies where a dock's shadow falls past the dock, and draws the docks again when that changed.
+fn shade_look() {
+    with_app(|a| {
+        let windows: Vec<HWND> = a.taskbar.tasks.iter().map(|t| t.hwnd).collect();
+        let mut changed = false;
+        for v in &mut a.taskbar.views {
+            changed |= v.shade.look(&windows);
+        }
+        if changed {
+            gdi::invalidate(a.taskbar.hwnd);
+        }
+    });
 }
 
 fn render_view(a: &mut App, vi: usize) {
@@ -1044,6 +1083,8 @@ fn render_view(a: &mut App, vi: usize) {
     let mut hits = Vec::new();
     let mut item_slots: Vec<(usize, usize, R)> = Vec::new();
     let (sw, sh) = if vert { (total, len) } else { (len, total) };
+    // The islands whose shadow reaches past the dock's window.
+    let mut islands: Vec<(R, f32)> = Vec::new();
     // What a tile's lift moves it by, away from the screen's edge.
     let up = match edge {
         Edge::Bottom => (0.0, -1.0),
@@ -1059,7 +1100,7 @@ fn render_view(a: &mut App, vi: usize) {
             let l = mapr(0.0, thick - 1.0, len, 1.0);
             c.rect(l.x, l.y, l.w, l.h, theme::border());
         } else if has_pill {
-            dock_panel(c, pill, edge);
+            dock_panel(c, pill, edge, &mut islands);
         }
         let mut ihits = Vec::new();
         // The far ends, each an island of its own (or at the ends of the bar).
@@ -1069,7 +1110,7 @@ fn render_view(a: &mut App, vi: usize) {
             }
             if !bar_style {
                 let p = mapr(u, outer, w + 12.0, thick);
-                dock_panel(c, p, edge);
+                dock_panel(c, p, edge, &mut islands);
             }
             for (k, r) in super::topbar::draw_row(c, items, u + 6.0, cross, &ictx, &mut ihits) {
                 item_slots.push((z, k, r));
@@ -1102,7 +1143,7 @@ fn render_view(a: &mut App, vi: usize) {
                 if bar_style {
                     c.ground(p.x, p.y, p.w, p.h, 0.0);
                 } else {
-                    dock_panel(c, p, edge);
+                    dock_panel(c, p, edge, &mut islands);
                 }
                 if lit {
                     c.rrect(p.x, p.y, p.w, p.h, r, theme::accent().alpha(0.18));
@@ -1146,7 +1187,7 @@ fn render_view(a: &mut App, vi: usize) {
             let u = if !has_pill { pill_u(tile_max) } else if shelf_first { pu - 8.0 - shelf_w } else { pu + inner + 12.0 + 8.0 };
             let p = mapr(u, outer, shelf_w, thick);
             if !bar_style {
-                dock_panel(c, p, edge);
+                dock_panel(c, p, edge, &mut islands);
             }
             let on = |h: Option<Hit>| h == Some(Hit::Shelf);
             super::shelf::draw_tile(c, p, mapr(u + 6.0, outer + 6.0, tile_max, tile_max), t, on(hover), on(pressed));
@@ -1301,11 +1342,15 @@ fn render_view(a: &mut App, vi: usize) {
         _ => (0, 0),
     };
     v.corner = (rest_px.left - grown.0, rest_px.top - grown.1);
+    let off = ((1.0 - reveal) * (thickness() + 4.0) * v.surf.scale) as i32;
+    let (x, y) = super::topbar::slid(rest_px, edge, off);
     if !v.hidden_for_fullscreen {
-        let off = ((1.0 - reveal) * (thickness() + 4.0) * v.surf.scale) as i32;
-        let (x, y) = super::topbar::slid(rest_px, edge, off);
         v.surf.present(x - grown.0, y - grown.1, 1.0);
     }
+    // A floating dock's shadow reaches further than its window, which ends where other windows begin: `shade` shows the
+    // rest of it. Tiles that grow have room in the dock's own window, and the shadow with them. Pictures are of the dock.
+    let band = if v.hidden_for_fullscreen || super::shots::active() || super::film::on() { 0.0 } else { (draw::shadow_above() - (thickness() - outer - thick) - extra).max(0.0) };
+    moving |= v.shade.show(hwnd, &islands, sw, band, (x - grown.0, y - grown.1), v.corner, v.surf.scale, reveal);
     if moving {
         anim::frame(hwnd);
     }
@@ -2259,6 +2304,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_TIMER => {
             match wparam.0 {
                 TIMER_TICK => on_tick(),
+                TIMER_SHADE => shade_look(),
                 TIMER_TASKS => {
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_TASKS);
