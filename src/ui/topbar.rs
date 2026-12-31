@@ -125,6 +125,9 @@ pub enum Hit {
     Search,
     /// The start button, where it is one of the items.
     Start,
+    /// An app's tile, where the apps are among the items: its first window, or a pinned app that is not running.
+    Task(HWND),
+    Pin(usize),
     Media,
     Clock,
     App,
@@ -152,6 +155,25 @@ fn ctl_id(name: &str) -> Option<&'static str> {
 }
 
 /// The item a hit belongs to (what is dragged when it is pressed and moved).
+impl Hit {
+    /// An app's tile among the items, as the dock names it.
+    pub fn tile(self) -> Option<super::taskbar::Hit> {
+        match self {
+            Hit::Task(w) => Some(super::taskbar::Hit::Task(w)),
+            Hit::Pin(i) => Some(super::taskbar::Hit::Pin(i)),
+            _ => None,
+        }
+    }
+
+    fn of_tile(t: super::taskbar::Hit) -> Option<Hit> {
+        match t {
+            super::taskbar::Hit::Task(w) => Some(Hit::Task(w)),
+            super::taskbar::Hit::Pin(i) => Some(Hit::Pin(i)),
+            _ => None,
+        }
+    }
+}
+
 pub fn item_of(hit: Hit) -> Option<&'static str> {
     Some(match hit {
         Hit::Desk(_) => "desktops",
@@ -160,6 +182,7 @@ pub fn item_of(hit: Hit) -> Option<&'static str> {
         }
         Hit::Search => "search",
         Hit::Start => "start",
+        Hit::Task(_) | Hit::Pin(_) => "apps",
         Hit::Media => "media",
         Hit::More => "tray",
         Hit::Awake => "awake",
@@ -182,6 +205,7 @@ pub fn icon_of(item: &str) -> &'static str {
         "island" | "clock" => icon::CLOCK,
         "search" => icon::SEARCH,
         "start" => icon::WINDOWS,
+        "apps" => icon::GRID,
         "media" => icon::PLAY,
         "tray" => icon::CHEVRON_UP,
         "awake" => icon::CUP,
@@ -687,6 +711,8 @@ pub struct Ctx {
     shelf: Option<super::shelf::Tile>,
     /// The start button, when it is an item here: what it shows (`start_button`), and the user's picture.
     start: Option<(String, Option<std::sync::Arc<sys::image::Image>>)>,
+    /// The apps, when they are an item here.
+    apps: Option<super::taskbar::Smalls>,
 }
 
 impl Ctx {
@@ -1021,6 +1047,7 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
         "clock" => draw::measure(&cx.clock, &super::island::time_t()) + 20.0,
         "search" => worded("search"),
         "start" if cx.start.is_some() => cx.one(),
+        "apps" => cx.apps.as_ref().map(|a| a.tiles.len() as f32 * cx.one()).unwrap_or(0.0),
         "media" => match &cx.media {
             Some(m) if !m.title.is_empty() && v => cx.one(),
             Some(m) if !m.title.is_empty() => match cx.size("media") {
@@ -1050,9 +1077,8 @@ thread_local! {
     static IN_PILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// A button's hover and press look: a soft pill behind (squared on the dock, as its tiles are), a slight shrink while pressed.
-fn button(c: &mut draw::Canvas, cx: &Ctx, r: R, hover: bool, pressed: bool, active: bool, f: impl FnOnce(&mut draw::Canvas)) {
-    let s = if pressed { 0.95 } else { 1.0 };
+/// What is lit behind an item at `r`, and how round it is.
+fn lit(cx: &Ctx, r: R) -> (R, f32) {
     let b = if !IN_PILL.with(|p| p.get()) {
         r
     } else if cx.vertical() {
@@ -1060,7 +1086,13 @@ fn button(c: &mut draw::Canvas, cx: &Ctx, r: R, hover: bool, pressed: bool, acti
     } else {
         R::new(r.x + 1.0, r.y + 3.0, r.w - 2.0, r.h - 6.0)
     };
-    let rad = if cx.on_dock { cx.dock_round() } else { (b.h.min(b.w) / 2.0).min(13.0) };
+    (b, if cx.on_dock { cx.dock_round() } else { (b.h.min(b.w) / 2.0).min(13.0) })
+}
+
+/// A button's hover and press look: a soft pill behind (squared on the dock, as its tiles are), a slight shrink while pressed.
+fn button(c: &mut draw::Canvas, cx: &Ctx, r: R, hover: bool, pressed: bool, active: bool, f: impl FnOnce(&mut draw::Canvas)) {
+    let s = if pressed { 0.95 } else { 1.0 };
+    let (b, rad) = lit(cx, r);
     c.with_transform(s, r.cx(), r.cy(), 0.0, 0.0, |c| {
         if pressed || active {
             c.rrect(b.x, b.y, b.w, b.h, rad, theme::fill_sel().alpha(1.5));
@@ -1172,6 +1204,83 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 button(c, cx, slot, hv, pr, cx.launcher_open, |c| super::taskbar::draw_start(c, slot, kind, img.as_ref(), cx.launcher_open, hv, false));
             }
             hits.push((slot, Hit::Start));
+        }
+        "apps" => {
+            let Some(row) = &cx.apps else { return };
+            let l = cx.one();
+            let side = cx.half * 2.0;
+            let isz = (side * if cx.on_dock { 0.72 } else { 0.77 }).round();
+            // What tells that an app is running: at the screen's edge on the dock, as its own tiles have it; on the bar, under
+            // the picture.
+            let out = match cx.edge {
+                Edge::Top | Edge::Left => -1.0,
+                Edge::Bottom | Edge::Right => 1.0,
+            };
+            let (ac, th, long) = if cx.on_dock { (cc + out * (cx.half + 1.0), 3.0, 12.0) } else { (cc - out * (cx.half - 1.5), 2.0, 10.0) };
+            let bar = |c: &mut draw::Canvas, u: f32, w: f32, col: draw::Color| {
+                let m = if v { R::new(ac - th / 2.0, u - w / 2.0, th, w) } else { R::new(u - w / 2.0, ac - th / 2.0, w, th) };
+                c.rrect(m.x, m.y, m.w, m.h, th / 2.0, col);
+            };
+            // Where a dragged tile would land: between these two.
+            let lands = |c: &mut draw::Canvas, at: f32| {
+                let r = cx.slot(at - 1.0, 2.0, cc);
+                let (dx, dy) = if v { (cx.half - 9.0, 0.0) } else { (0.0, cx.half - 9.0) };
+                c.rrect(r.x + dx, r.y + dy, r.w - dx * 2.0, r.h - dy * 2.0, 1.0, theme::accent());
+            };
+            let mut tx = x;
+            for t in &row.tiles {
+                let Some(h) = Hit::of_tile(t.hit) else { continue };
+                let r = cx.slot(tx, l, cc);
+                if row.drop == Some(Some(t.hit)) {
+                    lands(c, tx);
+                }
+                let (hv, pr) = is(h);
+                let fade = if t.dragged { 0.3 } else if t.minimized { 0.55 } else { 1.0 };
+                button(c, cx, r, hv || t.active, pr, t.lit, |c| {
+                    if t.asks {
+                        // It wants to be looked at: lit in amber until it is.
+                        let (b, rad) = lit(cx, r);
+                        c.rrect(b.x, b.y, b.w, b.h, rad, theme::low().alpha(0.3));
+                    }
+                    let at = R::new(r.cx() - isz / 2.0, r.cy() - isz / 2.0, isz, isz);
+                    match &t.pic {
+                        _ if t.hull => c.keel(at, theme::icon()),
+                        Some(p) => c.picture(p, at.x, at.y, isz, fade),
+                        None if t.coming => {}
+                        None => c.letter_tile(&t.name, at, isz * 0.22),
+                    }
+                    if t.badge {
+                        let d = (isz * 0.14).clamp(2.5, 4.5);
+                        let (bx, by) = (at.right() - d * 0.4, at.y + d * 0.4);
+                        c.circle(bx, by, d + 1.5, theme::solid());
+                        c.circle(bx, by, d, theme::accent());
+                    }
+                });
+                let u = if v { r.cy() } else { r.cx() };
+                let dot = |c: &mut draw::Canvas, u: f32| {
+                    let (px, py) = if v { (ac, u) } else { (u, ac) };
+                    c.circle(px, py, th / 2.0, if t.minimized { theme::dim() } else { theme::muted() });
+                };
+                if t.dragged {
+                } else if t.asks {
+                    bar(c, u, long, theme::low());
+                } else if t.active {
+                    bar(c, u - if t.several { 3.0 } else { 0.0 }, long, theme::accent());
+                    if t.several {
+                        dot(c, u + long / 2.0 + 1.5);
+                    }
+                } else if t.several {
+                    dot(c, u - 3.0);
+                    dot(c, u + 3.0);
+                } else if t.running {
+                    dot(c, u);
+                }
+                hits.push((r, h));
+                tx += l;
+            }
+            if row.drop == Some(None) {
+                lands(c, tx);
+            }
         }
         "media" => {
             let Some(m) = &cx.media else { return };
@@ -1429,6 +1538,7 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         bright: a.taskbar.brightness,
         shelf: cfg.zone_of("shelf").filter(|z| (*z > 2) == on_dock).map(|_| super::shelf::item(a)),
         start: cfg.zone_of("start").filter(|z| (*z > 2) == on_dock && cfg.start_button != "none").map(|_| (cfg.start_button.clone(), a.taskbar.start_image.as_ref().filter(|(p, _)| *p == cfg.start_image).map(|(_, i)| i.clone()))),
+        apps: cfg.zone_of("apps").filter(|z| (*z > 2) == on_dock && cfg.dock_apps).map(|_| super::taskbar::smalls(a, &cfg)),
         cfg,
     }
 }
@@ -1848,6 +1958,8 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         }
         Hit::Bell => ("Notifications".into(), "notifications"),
         Hit::Search | Hit::Start => ("Search".into(), "search"),
+        // An app's tile says what the dock's would.
+        Hit::Task(_) | Hit::Pin(_) => hit.tile().and_then(|t| super::taskbar::tip_text(a, t)).unwrap_or_default(),
         Hit::Shelf => ("Shelf".into(), "shelf"),
         Hit::Media => ("Play or pause".into(), "play"),
         Hit::Clock => ("Calendar".into(), "calendar"),
@@ -1899,6 +2011,12 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
         Edge::Right => (r.left, cy),
     };
     match hit {
+        // An app's tile does what it does on the dock.
+        Hit::Task(_) | Hit::Pin(_) => {
+            if let Some(t) = hit.tile() {
+                super::taskbar::small_click(from, t, r, right, on_dock);
+            }
+        }
         Hit::Desk(i) => {
             let cur = with_app(|a| a.topbar.desks.1).unwrap_or(0);
             sys::desktops::switch(i as i32 - cur as i32);
@@ -1995,6 +2113,18 @@ pub fn shot_hover(item: &str) {
         a.topbar.views[0].hover = h;
         gdi::invalidate(a.topbar.hwnd);
     });
+}
+
+/// The apps' tiles on this bar, in screen pixels, in their order.
+fn tiles_on_screen(hwnd: HWND) -> Vec<(RECT, super::taskbar::Hit)> {
+    with_app(|a| {
+        a.topbar.view(hwnd).map(|v| {
+            let v = &*v;
+            v.hits.iter().filter_map(|(r, h)| h.tile().map(|t| (to_screen(v, *r), t))).collect()
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
 }
 
 fn screen_rect(hwnd: HWND, r: R) -> RECT {
@@ -2550,6 +2680,9 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             // Any other item can be dragged along the bar, to the dock, into the control centre, or off the bar.
             if (h, msg) == (Some(Hit::Shelf), WM_LBUTTONDOWN) {
                 super::shelf::press_tile();
+            } else if let Some(t) = h.filter(|_| msg == WM_LBUTTONDOWN).and_then(Hit::tile) {
+                // An app's tile moves among the apps; the apps as a whole are moved in Settings.
+                super::taskbar::small_press(t);
             } else if let Some(item) = h.filter(|_| msg == WM_LBUTTONDOWN).and_then(item_of) {
                 super::itemdrag::press(super::itemdrag::Source::Item(item.to_string()));
             }
@@ -2563,7 +2696,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 let _ = ReleaseCapture();
             }
             super::shelf::release();
-            if msg == WM_LBUTTONUP && (slide_end() || drag_end() || super::itemdrag::release()) {
+            if msg == WM_LBUTTONUP && (slide_end() || drag_end() || super::itemdrag::release() || super::taskbar::small_release()) {
                 with_app(|a| {
                     if let Some(v) = a.topbar.view(hwnd) {
                         v.pressed = None;
@@ -2599,6 +2732,17 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
         WM_MOUSEMOVE if tray_pressed() => {
             drag_move();
         }
+        // An app's tile, dragged to a new place among the apps.
+        WM_MOUSEMOVE if super::taskbar::small_held() && super::taskbar::small_move(&tiles_on_screen(hwnd), config::get().bar_edge.vertical()) => {
+            super::tips::hover(None);
+            super::peek::close();
+            with_app(|a| {
+                if let Some(v) = a.topbar.view(hwnd) {
+                    (v.pressed, v.hover) = (None, None);
+                }
+            });
+            gdi::invalidate(hwnd);
+        }
         WM_MOUSEMOVE if super::itemdrag::on_move() => {
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
@@ -2621,11 +2765,14 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 super::tips::track_leave(hwnd);
                 let what = with_app(|a| at.and_then(|(h, r)| Some((say(a, h), to_screen(a.topbar.view(hwnd)?, r))))).flatten();
                 super::tips::hover(what.map(|((text, command), r)| super::tips::Tip { text, command, at: super::screens::anchor_of(hwnd, r, false) }));
+                // An open app's tile shows its windows, as on the dock.
+                super::taskbar::small_hover(hwnd, at.and_then(|(h, r)| h.tile().map(|t| (t, screen_rect(hwnd, r)))), false);
             }
         }
         _ => {
             // WM_MOUSELEAVE
             super::tips::hover(None);
+            super::taskbar::small_hover(hwnd, None, false);
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
                     v.hover = None;

@@ -253,6 +253,12 @@ the theme's corners too.
   `hull items add start topbar.left`) makes it one of the items: on the top bar's left, centre or right, or at a side
   or a far end of the dock. There it does what it did: a click opens the search, a right click the power menu. Taken
   off (`hull items remove start`), it is back beside the apps.
+- **The apps** are in the middle of the dock. "Move the apps to" (Settings > Layout > Dock, or
+  `hull items add apps topbar.center`) makes them one of the items too: on the top bar's left, centre or right, or at a
+  side or a far end of the dock. There they are small tiles that do what the dock's do: a click brings the app forward,
+  minimizes it or starts it, a right click opens its menu, resting on one shows its windows, and a tile can be dragged
+  to a new place among them. They do not grow under the pointer there, and files cannot be dropped on them. Taken off
+  (`hull items remove apps`), they are back in the middle of the dock.
 - A dock or bar with **nothing on it** is hidden, and Settings says so. It comes out while something is dragged, with a
   place to drop it.
 - A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock

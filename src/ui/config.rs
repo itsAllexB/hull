@@ -272,7 +272,7 @@ pub const GESTURES: [(&str, &str); 15] = [
 ];
 
 /// Everything the top bar and the dock can show. The last ones are the control centre's controls, dragged out of it.
-pub const BAR_ITEMS: [(&str, &str); 40] = [
+pub const BAR_ITEMS: [(&str, &str); 41] = [
     ("desktops", "Desktops"),
     ("app", "App in front"),
     ("island", "Island (what goes on now)"),
@@ -280,6 +280,8 @@ pub const BAR_ITEMS: [(&str, &str); 40] = [
     ("search", "Search button"),
     // Beside the apps on the dock unless it is put somewhere (as the shelf).
     ("start", "Start button"),
+    // In the middle of the dock unless they are put somewhere: small tiles among the other items.
+    ("apps", "Apps"),
     ("media", "Now playing"),
     ("tray", "Tray icons"),
     ("awake", "Keep-awake cup"),
@@ -850,9 +852,14 @@ impl Config {
         self.left.is_empty() && self.center.is_empty() && self.right.is_empty()
     }
 
+    /// Whether the apps are where they were made for, in the middle of the dock: shown, and not one of the items. Pure.
+    pub fn apps_in_dock(&self) -> bool {
+        self.dock_apps && self.zone_of("apps").is_none()
+    }
+
     /// Whether the dock holds nothing at all: no start button, no apps, no items. Pure.
     pub fn dock_is_empty(&self) -> bool {
-        (self.start_button == "none" || self.zone_of("start").is_some()) && !self.dock_apps && (3..ZONE_COUNT).all(|z| self.zone(z).is_empty())
+        (self.start_button == "none" || self.zone_of("start").is_some()) && !self.apps_in_dock() && (3..ZONE_COUNT).all(|z| self.zone(z).is_empty())
     }
 
     pub fn dock_is_bar(&self) -> bool {

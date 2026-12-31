@@ -160,7 +160,7 @@ pub fn picture(c: &Config, frame: R) -> Picture {
     if c.start_button != "none" && c.zone_of("start").is_none() {
         main.push(Bit::Tile(Part::Start));
     }
-    if c.dock_apps {
+    if c.apps_in_dock() {
         main.push(Bit::Tile(Part::Apps));
     }
     main.extend(zone_bits(c, 4));
@@ -216,6 +216,21 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_are_in_the_dock_until_they_are_an_item() {
+        let mut c = Config::default();
+        assert!(c.apps_in_dock());
+        assert!(picture(&c, F).dock.tiles.iter().any(|t| t.part == Part::Apps));
+        c.place_item("apps", Some((1, 0)));
+        let p = picture(&c, F);
+        assert!(!c.apps_in_dock());
+        assert!(!p.dock.tiles.iter().any(|t| t.part == Part::Apps), "not twice");
+        assert!(p.bar.tiles.iter().any(|t| t.part == Part::Item(1, 0)), "in the top bar's centre");
+        // Switched off, they are nowhere, wherever the item is.
+        c.dock_apps = false;
+        assert!(!c.apps_in_dock());
+    }
+
+    #[test]
     fn everything_fits_inside() {
         let mut c = Config::default();
         // Every item on one zone, on each edge in turn.
@@ -225,7 +240,7 @@ mod tests {
                 c.place_item(i.0, Some((z, usize::MAX)));
             }
             let p = picture(&c, F);
-            assert_eq!(p.dock.tiles.len(), crate::ui::config::BAR_ITEMS.len() + 1, "every item (the start button is one of them here) and the apps");
+            assert_eq!(p.dock.tiles.len(), crate::ui::config::BAR_ITEMS.len(), "every item: the start button and the apps are among them here");
             if e.vertical() {
                 continue; // Smallest tiles: it may run over, along its edge only.
             }

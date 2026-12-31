@@ -59,7 +59,7 @@ pub const ADDS: [(&str, &[&str]); 4] = [
     ("Your day", &["clock", "weather", "event", "timer", "todo", "media"]),
     ("This PC", &["cpu", "memory", "network", "disk", "in-use", "limits"]),
     ("Switches", &["wifi", "bluetooth", "volume", "brightness", "dnd", "dark", "nightlight", "awake", "airplane", "mic", "mixer", "keyboard", "hotspot", "project", "cast", "screenshot", "record", "color-picker", "lock"]),
-    ("Parts of Hull", &["search", "start", "status", "bell", "tray", "shelf", "desktops", "app", "island"]),
+    ("Parts of Hull", &["search", "start", "apps", "status", "bell", "tray", "shelf", "desktops", "app", "island"]),
 ];
 
 /// A page by its id, or by the one it had.
@@ -603,6 +603,7 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
     v.push(Row::Head("Apps"));
     v.push(toggle("dock_apps", "Show apps", "Pinned apps and open windows. Off: only the start button and the items.", "tiles taskbar"));
     if c.dock_apps {
+        v.push(set(Kind::Place, "apps", "Move the apps to", "Among the other items, on the top bar or at an end of the dock. There they are small and do not grow under the pointer. Off: they stay in the middle of the dock.", "apps pinned windows tiles taskbar item place move top bar left centre right corner"));
         v.push(toggle("dock_hide_minimized", "Hide minimized windows", "The dock shows only windows that are not minimized. Alt+Tab, Task View and a click on a pinned app bring the others back.", "minimised minimize taskbar windows shown"));
     }
     v.push(seg("dock_size", "Tile size", "How big the tiles are.", "icons small large"));
@@ -888,7 +889,7 @@ pub fn find(q: &str, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
 }
 
 fn find_in(q: &str, deep: bool, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
-    let places = BAR_ITEMS.iter().filter(|b| !matches!(b.0, "status" | "island" | "weather" | "event" | "timer" | "todo" | "limits" | "shelf" | "start")).map(|(id, label)| set(Kind::Place, id, label, "Where it is: on the top bar, on the dock, or on neither.", "item add button")).collect::<Vec<_>>();
+    let places = BAR_ITEMS.iter().filter(|b| !matches!(b.0, "status" | "island" | "weather" | "event" | "timer" | "todo" | "limits" | "shelf" | "start" | "apps")).map(|(id, label)| set(Kind::Place, id, label, "Where it is: on the top bar, on the dock, or on neither.", "item add button")).collect::<Vec<_>>();
     let mut sources: Vec<(String, usize, Option<bool>, Vec<Row>)> =
         vec![("Layout, dock".into(), P_LAYOUT, Some(true), dock_rows(c, st, pins)), ("Layout, top bar".into(), P_LAYOUT, Some(false), bar_rows(c, st)), ("Layout, items".into(), P_LAYOUT, None, places)];
     for (p, (_, name, _)) in PAGES.iter().enumerate().skip(1) {

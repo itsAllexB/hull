@@ -95,6 +95,222 @@ pub fn draw_start(c: &mut Canvas, sr: R, kind: &str, img: Option<&std::sync::Arc
     }
 }
 
+/// What resting on an app's tile says, and the command its shortcut belongs to: a pinned app's name; an open one's, where
+/// previews are off (they say it otherwise).
+pub fn tip_text(a: &App, hit: Hit) -> Option<(String, &'static str)> {
+    let c = super::config::get();
+    // Win+1 to Win+0 go by the main dock's order.
+    let nth = || {
+        let n = tiles(&a.taskbar, &c.dock_pinned, |_| true).iter().position(|t| t.is(hit) || t.hit == hit)?;
+        super::commands::find(&format!("app-{}", n + 1)).map(|c| c.id)
+    };
+    Some(match hit {
+        Hit::Pin(i) => (super::pins::name(c.dock_pinned.get(i)?, &a.index), nth().unwrap_or("")),
+        Hit::Task(_) if c.dock_previews => return None,
+        Hit::Task(h) => {
+            let t = a.taskbar.tasks.iter().find(|t| t.hwnd == h)?;
+            let id = a.taskbar.app_ids.get(&(h.0 as isize)).cloned().flatten();
+            let key = super::pins::key_of(t.exe.as_deref(), id.as_deref(), &super::pins::own_exe());
+            (key.map(|k| super::pins::name(&k, &a.index)).unwrap_or_else(|| t.title.clone()), nth().unwrap_or(""))
+        }
+        _ => return None,
+    })
+}
+
+// ------------------------------------------------------------------------------------ the apps among the items
+
+/// An app's tile where the apps are one of the items (on the top bar, or at an end of the dock): what it shows there.
+pub struct Small {
+    pub hit: Hit,
+    pub pic: Option<Picture>,
+    /// Its picture is on its way: nothing yet, rather than a letter that turns into a picture.
+    pub coming: bool,
+    /// Hull Settings: Hull's logo.
+    pub hull: bool,
+    /// What a tile without a picture is lettered from.
+    pub name: String,
+    pub active: bool,
+    pub minimized: bool,
+    pub several: bool,
+    pub running: bool,
+    /// It wants to be looked at.
+    pub asks: bool,
+    pub badge: bool,
+    /// Its menu is open.
+    pub lit: bool,
+    pub dragged: bool,
+}
+
+/// The row of them, and where the dragged one would land: in front of this tile, or (`Some(None)`) after the last.
+pub struct Smalls {
+    pub tiles: Vec<Small>,
+    pub drop: Option<Option<Hit>>,
+}
+
+/// Every app as the items show them: the pinned ones, then the open windows, on every screen.
+pub fn smalls(a: &App, cfg: &super::config::Config) -> Smalls {
+    let tb = &a.taskbar;
+    let fg = sys::tasks::front();
+    let drag = SMALL_DRAG.with(|d| d.get()).filter(|d| d.moving);
+    let tiles = tiles(tb, &cfg.dock_pinned, |_| true)
+        .into_iter()
+        .map(|tl| {
+            let own = tl.task.as_ref().map(|t| tb.pics.get(&(t.hwnd.0 as isize)).cloned());
+            let pinned = tl.pin.and_then(|p| cfg.dock_pinned.get(p)).map(|k| tb.pin_pics.get(k).cloned());
+            let coming = matches!(own, Some(None)) || own.is_none() && matches!(pinned, Some(None));
+            let active = tl.windows.iter().any(|t| t.hwnd == fg);
+            Small {
+                hit: tl.hit,
+                pic: own.flatten().flatten().or_else(|| pinned.flatten().flatten()),
+                coming,
+                hull: tl.task.as_ref().is_some_and(|t| util::class_name(t.hwnd) == "HullSettings"),
+                name: match (&tl.task, tl.pin.and_then(|p| cfg.dock_pinned.get(p))) {
+                    (Some(t), _) => t.exe.as_deref().map(util::file_name).unwrap_or(&t.title).to_string(),
+                    (None, Some(k)) => super::pins::fallback_name(k),
+                    _ => String::new(),
+                },
+                active,
+                minimized: !tl.windows.is_empty() && tl.windows.iter().all(|t| t.minimized),
+                several: tl.windows.len() > 1,
+                running: tl.task.is_some(),
+                asks: !active && tl.windows.iter().any(|t| tb.wants.contains(&(t.hwnd.0 as isize))),
+                badge: tb.badges.get(&tile_key(tl.hit)).is_some_and(|n| *n > 0),
+                lit: tb.menu_for.is_some_and(|(_, h)| h == tl.hit),
+                dragged: drag.is_some_and(|d| d.hit == tl.hit),
+            }
+        })
+        .collect();
+    Smalls { tiles, drop: drag.map(|d| d.before) }
+}
+
+/// The top bar shows the apps too, where they are among its items: it is drawn again when the docks are.
+fn bar_too(a: &App) {
+    if super::config::get().zone_of("apps").is_some_and(|z| z <= 2) {
+        for v in &a.topbar.views {
+            gdi::invalidate(v.hwnd);
+        }
+    }
+}
+
+/// The windows of a tile's app on every screen, without the hidden ones.
+fn windows_everywhere(a: &App, hit: Hit) -> Vec<HWND> {
+    tiles(&a.taskbar, &super::config::get().dock_pinned, |_| true).into_iter().find(|t| t.is(hit)).map(|t| t.windows.iter().map(|w| w.hwnd).collect()).unwrap_or_default()
+}
+
+/// A click on an app's tile among the items, at `tile` (screen pixels) on `host` (a bar or a dock): what a click on the dock's
+/// own tile does.
+pub fn small_click(host: HWND, hit: Hit, tile: RECT, right: bool, on_dock: bool) {
+    super::peek::close();
+    match hit {
+        Hit::Task(_) | Hit::Pin(_) if right => tile_menu_at(host, hit, tile, on_dock),
+        Hit::Task(h) => {
+            // Several windows: the one in front is minimized; with none there, the one used last comes forward.
+            let w = with_app(|a| windows_everywhere(a, hit)).unwrap_or_default();
+            let one = if w.len() > 1 { w.iter().copied().find(|w| sys::tasks::in_front(*w)).or_else(|| with_app(|a| latest(&w, &a.mru)).flatten()) } else { None };
+            click_task(one.unwrap_or(h));
+        }
+        Hit::Pin(i) => open_pin(i),
+        _ => {}
+    }
+}
+
+/// The pointer rests on an open app's tile among the items (its place on the screen), or on none: its windows show, as
+/// beside the dock.
+pub fn small_hover(host: HWND, on: Option<(Hit, RECT)>, on_dock: bool) {
+    super::peek::hover(match on {
+        Some((h @ Hit::Task(_), r)) => Some((with_app(|a| windows_everywhere(a, h)).unwrap_or_default(), super::screens::anchor_of(host, r, on_dock))),
+        _ => None,
+    });
+}
+
+/// A tile among the items that is held: where the press began (screen pixels), whether it is being dragged, and the tile it
+/// would land in front of (none: after the last).
+#[derive(Clone, Copy)]
+struct SmallDrag {
+    hit: Hit,
+    from: (i32, i32),
+    moving: bool,
+    before: Option<Hit>,
+}
+
+thread_local! {
+    static SMALL_DRAG: std::cell::Cell<Option<SmallDrag>> = const { std::cell::Cell::new(None) };
+}
+
+fn pointer() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+/// A press on an app's tile among the items: it can be dragged to a new place among the apps.
+pub fn small_press(hit: Hit) {
+    SMALL_DRAG.with(|d| d.set(Some(SmallDrag { hit, from: pointer(), moving: false, before: None })));
+}
+
+pub fn small_held() -> bool {
+    SMALL_DRAG.with(|d| d.get()).is_some()
+}
+
+/// The tile a dragged one lands in front of: the first whose centre is past the pointer (none: after the last). `tiles`: the
+/// row on the screen, in order. Pure.
+fn small_landing(tiles: &[(RECT, Hit)], dragged: Hit, at: i32, vertical: bool) -> Option<Hit> {
+    tiles.iter().filter(|(_, h)| *h != dragged).find(|(r, _)| at < if vertical { (r.top + r.bottom) / 2 } else { (r.left + r.right) / 2 }).map(|(_, h)| *h)
+}
+
+/// The pointer moved with a tile held. Past a few pixels it is dragged: true from then on.
+pub fn small_move(tiles: &[(RECT, Hit)], vertical: bool) -> bool {
+    let Some(mut d) = SMALL_DRAG.with(|d| d.get()) else { return false };
+    // Let go where no window of Hull's heard of it.
+    if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x01) } >= 0 {
+        SMALL_DRAG.with(|d| d.set(None));
+        return false;
+    }
+    let p = pointer();
+    if !d.moving && (p.0 - d.from.0).abs().max((p.1 - d.from.1).abs()) <= 8 {
+        return false;
+    }
+    d.moving = true;
+    d.before = small_landing(tiles, d.hit, if vertical { p.1 } else { p.0 }, vertical);
+    SMALL_DRAG.with(|s| s.set(Some(d)));
+    true
+}
+
+/// The press ended. True when the tile was dragged: it has its new place, and that was no click.
+pub fn small_release() -> bool {
+    match SMALL_DRAG.with(|d| d.take()) {
+        Some(d) if d.moving => {
+            move_tile(d.hit, d.before);
+            with_app(|a| {
+                gdi::invalidate(a.taskbar.hwnd);
+                bar_too(a);
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The apps' tiles among the items of this dock, in screen pixels, in their order.
+fn smalls_on_screen(dock: HWND) -> Vec<(RECT, Hit)> {
+    with_app(|a| {
+        a.taskbar.view(dock).map(|v| {
+            let v = &*v;
+            v.hits
+                .iter()
+                .filter_map(|(r, h)| match h {
+                    Hit::Item(x) => x.tile().map(|t| (to_screen(v, *r), t)),
+                    _ => None,
+                })
+                .collect()
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// Between the dock and the screen's edge.
 fn outer_gap(c: &super::config::Config) -> f32 {
     if c.dock_is_bar() { 0.0 } else { 5.0 }
@@ -678,6 +894,7 @@ fn fetch_pictures(of: Vec<(isize, Option<String>)>) {
                         let was = a.taskbar.pics.insert(k, pic);
                         if some || was.is_none() {
                             gdi::invalidate(a.taskbar.hwnd);
+                            bar_too(a);
                             if switching {
                                 a.switcher.stale = true;
                                 gdi::invalidate(a.switcher.hwnd);
@@ -742,6 +959,7 @@ pub fn refresh_tasks() {
         }
         if !same || fg_changed || pictured {
             gdi::invalidate(a.taskbar.hwnd);
+            bar_too(a);
         }
         super::peek::windows_changed(a);
         super::switcher::windows_changed(a);
@@ -762,6 +980,7 @@ fn pin_picture(pin: String, pic: Option<Picture>) {
             for v in &a.taskbar.views {
                 gdi::invalidate(v.hwnd);
             }
+            bar_too(a);
         }
     });
 }
@@ -793,6 +1012,7 @@ pub fn pins_changed() {
         for v in &a.taskbar.views {
             gdi::invalidate(v.hwnd);
         }
+        bar_too(a);
     });
 }
 
@@ -824,6 +1044,7 @@ pub fn refresh_badges(a: &mut App) {
         for v in &a.taskbar.views {
             gdi::invalidate(v.hwnd);
         }
+        bar_too(a);
     }
 }
 
@@ -936,7 +1157,7 @@ fn render_view(a: &mut App, vi: usize) {
     let here_only = cfg.dock_all_monitors && cfg.dock_windows == "here";
     let monitor = tb.views[vi].monitor;
     // Pinned apps, then every window, or (one dock per screen, as asked) only this screen's.
-    let shown: Vec<Tile> = if !cfg.dock_apps { Vec::new() } else { tiles(tb, &cfg.dock_pinned, |t| !here_only || same(&gdi::monitor_of(t.hwnd), &monitor)) };
+    let shown: Vec<Tile> = if !cfg.apps_in_dock() { Vec::new() } else { tiles(tb, &cfg.dock_pinned, |t| !here_only || same(&gdi::monitor_of(t.hwnd), &monitor)) };
     let lit = tb.menu_for.filter(|(d, _)| *d == tb.views[vi].hwnd).map(|(_, h)| h);
     let edge = cfg.dock_edge;
     let vert = edge.vertical();
@@ -948,7 +1169,7 @@ fn render_view(a: &mut App, vi: usize) {
     let outer = outer_gap(&cfg);
     let thick = tile_max + 12.0;
     // Magnification: room on the inner side for tiles to grow into.
-    let amount = if cfg.dock_apps { cfg.dock_magnify as f32 / 100.0 } else { 0.0 };
+    let amount = if cfg.apps_in_dock() { cfg.dock_magnify as f32 / 100.0 } else { 0.0 };
     let extra = (tile_max * amount).ceil();
     let total = thickness() + extra;
     let hwnd = v.hwnd;
@@ -1594,6 +1815,13 @@ fn on_click(hwnd: HWND, x: i32, y: i32, right: bool) {
 /// A tile's menu, in Hull's look, above the tile (lit while it is open): the app's name and logo, then what can be done
 /// with it.
 fn tile_menu(dock: HWND, hit: Hit) {
+    if let Some(tile) = tile_rect(dock, hit) {
+        tile_menu_at(dock, hit, tile, true);
+    }
+}
+
+/// The menu of the app's tile at `tile` (screen pixels) on `dock`: a dock, or the top bar where the apps are among its items.
+fn tile_menu_at(dock: HWND, hit: Hit, tile: RECT, on_dock: bool) {
     use super::menu::Entry;
     const OPEN: u32 = 1;
     const PIN: u32 = 2;
@@ -1606,8 +1834,7 @@ fn tile_menu(dock: HWND, hit: Hit) {
     const WINDOW: u32 = 100;
     /// The most of them the menu lists.
     const LISTED: usize = 10;
-    let Some(tile) = tile_rect(dock, hit) else { return };
-    super::screens::anchor_at(dock, tile, true);
+    super::screens::anchor_at(dock, tile, on_dock);
     let anchor = super::screens::panel_anchor(&[]);
     let pins = super::config::get().dock_pinned.clone();
     let own = super::pins::own_exe();
@@ -1757,6 +1984,7 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
             with_app(|a| {
                 a.taskbar.wants.remove(&(h.0 as isize));
                 gdi::invalidate(a.taskbar.hwnd);
+                bar_too(a);
             });
             super::opening::look(None);
             super::topbar::refresh();
@@ -1781,6 +2009,7 @@ fn on_shell_hook(code: usize, lparam: LPARAM) {
                 with_app(|a| {
                     a.taskbar.wants.insert(h.0 as isize);
                     gdi::invalidate(a.taskbar.hwnd);
+                    bar_too(a);
                 });
             }
         }
@@ -2050,7 +2279,12 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 _ => None,
             });
             if let Some(Hit::Item(h)) = hit.filter(|_| !shelf) {
-                if let Some(name) = super::topbar::item_of(h) {
+                if let Some(t) = h.tile() {
+                    // An app's tile among the items moves among the apps; the apps as a whole are moved in Settings.
+                    if msg == WM_LBUTTONDOWN {
+                        small_press(t);
+                    }
+                } else if let Some(name) = super::topbar::item_of(h) {
                     super::itemdrag::press(super::itemdrag::Source::Item(name.to_string()));
                 }
             }
@@ -2067,7 +2301,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             super::shelf::release();
             let pressed = with_app(|a| a.taskbar.view(hwnd).and_then(|v| v.pressed.take())).flatten();
             gdi::invalidate(hwnd);
-            if msg == WM_LBUTTONUP && (super::topbar::slide_end() || super::topbar::drag_end() || super::itemdrag::release()) {
+            if msg == WM_LBUTTONUP && (super::topbar::slide_end() || super::topbar::drag_end() || super::itemdrag::release() || small_release()) {
                 return LRESULT(0);
             }
             // A drag ends where it was let go: the tile takes that place, and it was no click.
@@ -2122,6 +2356,18 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             });
         }
         WM_MOUSEMOVE => {
+            // An app's tile among the items, dragged to a new place among the apps.
+            if small_held() && small_move(&smalls_on_screen(hwnd), super::config::get().dock_edge.vertical()) {
+                super::tips::hover(None);
+                super::peek::close();
+                with_app(|a| {
+                    if let Some(v) = a.taskbar.view(hwnd) {
+                        (v.pressed, v.hover) = (None, None);
+                    }
+                });
+                gdi::invalidate(hwnd);
+                return LRESULT(0);
+            }
             let p = along(x, y);
             let mut began = false;
             let redraw = with_app(|a| {
@@ -2167,6 +2413,8 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 gdi::invalidate(hwnd);
                 super::peek::hover(match hit {
                     Some(h @ Hit::Task(_)) => tile_rect(hwnd, h).map(|r| (with_app(|a| windows_of(a, hwnd, h)).unwrap_or_default(), super::screens::anchor_of(hwnd, r, true))),
+                    // The same of an app's tile among the items.
+                    Some(h @ Hit::Item(x)) if matches!(x, super::topbar::Hit::Task(_)) => tile_rect(hwnd, h).zip(x.tile()).map(|(r, t)| (with_app(|a| windows_everywhere(a, t)).unwrap_or_default(), super::screens::anchor_of(hwnd, r, true))),
                     _ => None,
                 });
                 track_leave(hwnd);
@@ -2193,25 +2441,12 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
 /// its preview (its name alone where previews are off).
 fn tip(dock: HWND, hit: Hit) -> Option<super::tips::Tip> {
     let r = tile_rect(dock, hit)?;
-    let c = super::config::get();
     let (text, command) = with_app(|a| {
-        // Win+1 to Win+0 go by the main dock's order.
-        let nth = || {
-            let n = tiles(&a.taskbar, &c.dock_pinned, |_| true).iter().position(|t| t.is(hit) || t.hit == hit)?;
-            super::commands::find(&format!("app-{}", n + 1)).map(|c| c.id)
-        };
         Some(match hit {
             Hit::Search => ("Search".to_string(), "search"),
             Hit::Shelf => ("Shelf".to_string(), "shelf"),
             Hit::Item(x) => super::topbar::say(a, x),
-            Hit::Pin(i) => (super::pins::name(c.dock_pinned.get(i)?, &a.index), nth().unwrap_or("")),
-            Hit::Task(_) if c.dock_previews => return None,
-            Hit::Task(h) => {
-                let t = a.taskbar.tasks.iter().find(|t| t.hwnd == h)?;
-                let id = a.taskbar.app_ids.get(&(h.0 as isize)).cloned().flatten();
-                let key = super::pins::key_of(t.exe.as_deref(), id.as_deref(), &super::pins::own_exe());
-                (key.map(|k| super::pins::name(&k, &a.index)).unwrap_or_else(|| t.title.clone()), nth().unwrap_or(""))
-            }
+            Hit::Pin(_) | Hit::Task(_) => return tip_text(a, hit),
         })
     })
     .flatten()?;
@@ -2517,6 +2752,20 @@ mod gesture_tests {
         assert!(same_tiles(&was, &[t(1, "Song two", false), t(2, "Mail (1)", false)]));
         assert!(!same_tiles(&was, &[t(1, "Song one", true), t(2, "Mail", false)]));
         assert!(!same_tiles(&was, &was[..1]) && !same_tiles(&was, &[t(2, "Mail", false), t(1, "Song one", false)]));
+    }
+
+    #[test]
+    fn a_tile_among_the_items_lands_in_front_of_the_first_centre_past_the_pointer() {
+        let at = |x: i32| RECT { left: x, top: 0, right: x + 30, bottom: 26 };
+        let row = [(at(0), Hit::Pin(0)), (at(30), Hit::Pin(1)), (at(60), Hit::Pin(2))];
+        assert_eq!(small_landing(&row, Hit::Pin(2), 10, false), Some(Hit::Pin(0)));
+        assert_eq!(small_landing(&row, Hit::Pin(0), 40, false), Some(Hit::Pin(1)));
+        // Past the last centre: at the end. The dragged tile itself is no place to land.
+        assert_eq!(small_landing(&row, Hit::Pin(0), 80, false), None);
+        assert_eq!(small_landing(&row, Hit::Pin(2), 70, false), None);
+        // Down a bar at a side, by the tiles' height.
+        let col = [(RECT { left: 0, top: 0, right: 26, bottom: 30 }, Hit::Pin(0)), (RECT { left: 0, top: 30, right: 26, bottom: 60 }, Hit::Pin(1))];
+        assert_eq!(small_landing(&col, Hit::Pin(1), 5, true), Some(Hit::Pin(0)));
     }
 
     #[test]
