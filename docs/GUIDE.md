@@ -259,6 +259,9 @@ the theme's corners too.
   minimizes it or starts it, a right click opens its menu, resting on one shows its windows, and a tile can be dragged
   to a new place among them. They do not grow under the pointer there, and files cannot be dropped on them. Taken off
   (`hull items remove apps`), they are back in the middle of the dock.
+- A window that is **minimized** flies to its app's tile, and comes back from it, wherever the apps are: on the dock at
+  any edge, or among the items of the top bar. (Beside Explorer, its hidden taskbar would have it fly to the middle of
+  the screen's bottom.)
 - A dock or bar with **nothing on it** is hidden, and Settings says so. It comes out while something is dragged, with a
   place to drop it.
 - A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock

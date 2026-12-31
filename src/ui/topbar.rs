@@ -2115,6 +2115,13 @@ pub fn shot_hover(item: &str) {
     });
 }
 
+/// Where the app with these windows has its tile on a top bar (the one of `screen` first), in screen pixels.
+pub fn tile_place(a: &App, windows: &[HWND], screen: &RECT) -> Option<RECT> {
+    let on = |v: &BarView| v.hits.iter().find(|(_, h)| matches!(h, Hit::Task(x) if windows.contains(x))).map(|(r, _)| to_screen(v, *r));
+    let bars = &a.topbar.views;
+    bars.iter().filter(|v| v.monitor == *screen).chain(bars.iter().filter(|v| v.monitor != *screen)).find_map(on)
+}
+
 /// The apps' tiles on this bar, in screen pixels, in their order.
 fn tiles_on_screen(hwnd: HWND) -> Vec<(RECT, super::taskbar::Hit)> {
     with_app(|a| {
