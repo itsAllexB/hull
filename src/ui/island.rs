@@ -378,6 +378,8 @@ fn render(a: &mut App) {
     (is.row, is.hits) = (row, hits);
     let (sx, sy) = origin(&is.surf);
     let s = is.surf.scale;
+    // It slides away with the bar, over the top of the main screen: it does not show on a screen above that one.
+    is.surf.within = Some(gdi::screen());
     is.surf.present(sx + (is.dx * s) as i32, sy - ((1.0 - reveal) * (geo.strip + 10.0) * s) as i32, 1.0);
     if moving {
         anim::frame(hwnd);

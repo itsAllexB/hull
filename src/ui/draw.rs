@@ -1339,6 +1339,8 @@ pub struct Surface {
     grounds: Vec<Ground>,
     /// Where on the screen it was handed over last, and how much of it is seen.
     shown: Option<(i32, i32, f32)>,
+    /// The screen it belongs to, for a window that slides past that screen's edge: it shows on no other (`gdi::keep_on`).
+    pub within: Option<RECT>,
 }
 
 impl Surface {
@@ -1358,6 +1360,7 @@ impl Surface {
             drew: std::time::Instant::now(),
             grounds: Vec::new(),
             shown: None,
+            within: None,
         }
     }
 
@@ -1537,6 +1540,9 @@ impl Surface {
         };
         unsafe {
             let _ = UpdateLayeredWindowIndirect(self.hwnd, &how);
+        }
+        if let Some(screen) = self.within {
+            super::gdi::keep_on(self.hwnd, &RECT { left: x, top: y, right: x + self.w, bottom: y + self.h }, &screen);
         }
         super::glass::follow(self.hwnd, &self.grounds, alpha.clamp(0.0, 1.0));
         if super::film::on() {

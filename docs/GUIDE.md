@@ -768,6 +768,9 @@ Written, not yet tried on a second screen (this machine has one).
 - The control centre, notifications and the launcher open on the screen whose bar or dock you used, or else the one
   under the pointer.
 - A full-screen app hides only its own screen's bars. Auto-hide wakes from the edge of each screen.
+- A dock or bar that hides slides past its screen's edge. Where another screen begins there (one above the other, or
+  side by side), it does not show on that one: its window is cut where its own screen ends (`gdi::keep_on`). Tried
+  with a second screen above the main one.
 
 ## Idle, and if Hull dies
 

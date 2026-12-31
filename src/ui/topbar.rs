@@ -474,6 +474,10 @@ fn put(hwnd: HWND, rc: RECT, work_area: bool) -> bool {
     unsafe {
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE);
     }
+    // Past its edge there may be another screen: it does not show there.
+    if let Some(screen) = with_app(|a| a.topbar.view(hwnd).map(|v| v.monitor)).flatten() {
+        gdi::keep_on(hwnd, &gdi::rect(x, y, x + rc.right - rc.left, y + rc.bottom - rc.top), &screen);
+    }
     covered
 }
 
@@ -1498,6 +1502,8 @@ fn render_view(a: &mut App, vi: usize) {
     // each part is.
     let main = vi == 0;
     let v = &mut tb.views[vi];
+    // Slid past its screen's edge, it shows on no other screen.
+    v.surf.within = Some(v.monitor);
     IN_PILL.with(|p| p.set(!whole));
     let empty = cfg.bar_is_empty();
     let total = thick + over;

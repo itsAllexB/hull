@@ -198,3 +198,77 @@ pub fn hide(hwnd: HWND) {
 pub fn visible(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() }
 }
+
+/// What of a window at `at` lies on `screen`, measured from the window's corner; `None` when all of it does. Pure.
+pub fn part_on(at: &RECT, screen: &RECT) -> Option<RECT> {
+    let (l, t, r, b) = (at.left.max(screen.left), at.top.max(screen.top), at.right.min(screen.right), at.bottom.min(screen.bottom));
+    if (l, t, r, b) == (at.left, at.top, at.right, at.bottom) {
+        return None;
+    }
+    // Nothing of it: an empty part, at its corner.
+    if r <= l || b <= t {
+        return Some(rect(0, 0, 0, 0));
+    }
+    Some(rect(l - at.left, t - at.top, r - at.left, b - at.top))
+}
+
+thread_local! {
+    /// The part each window is cut to (`keep_on`), by its handle; those shown whole are not here.
+    static CUT: std::cell::RefCell<std::collections::HashMap<isize, (i32, i32, i32, i32)>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn cut(hwnd: HWND, part: Option<RECT>) {
+    let key = part.map(|p| (p.left, p.top, p.right, p.bottom));
+    let was = CUT.with(|c| {
+        let mut c = c.borrow_mut();
+        match key {
+            Some(k) => c.insert(hwnd.0 as isize, k),
+            None => c.remove(&(hwnd.0 as isize)),
+        }
+    });
+    if was == key {
+        return;
+    }
+    unsafe {
+        // Windows owns the region from here on.
+        let region = key.map(|(l, t, r, b)| CreateRectRgn(l, t, r, b));
+        let _ = SetWindowRgn(hwnd, region, true);
+    }
+}
+
+/// A window that is at `at` shows only on `screen`. A bar that hides is slid past its screen's edge, and where another
+/// screen begins there (one above the other, or side by side) it would show on that one.
+pub fn keep_on(hwnd: HWND, at: &RECT, screen: &RECT) {
+    cut(hwnd, part_on(at, screen));
+}
+
+/// A window that lies right under `over` (its glass) shows as much as `over` does.
+pub fn cut_like(hwnd: HWND, over: HWND) {
+    let part = CUT.with(|c| c.borrow().get(&(over.0 as isize)).copied());
+    cut(hwnd, part.map(|(l, t, r, b)| rect(l, t, r, b)));
+}
+
+/// A window is gone: nothing is remembered of it.
+pub fn forget(hwnd: HWND) {
+    CUT.with(|c| c.borrow_mut().remove(&(hwnd.0 as isize)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_past_its_screens_edge_shows_only_what_is_on_the_screen() {
+        let screen = rect(0, 0, 1000, 600);
+        assert_eq!(part_on(&rect(0, 0, 1000, 40), &screen), None, "all of it is on the screen");
+        // A bar 40 high, 25 of it slid over the top edge: its lower 15 rows are left.
+        assert_eq!(part_on(&rect(0, -25, 1000, 15), &screen), Some(rect(0, 25, 1000, 40)));
+        // All of it past the edge, where another screen may be: nothing.
+        assert_eq!(part_on(&rect(0, -44, 1000, -4), &screen), Some(rect(0, 0, 0, 0)));
+        // A dock on the right edge, half out.
+        assert_eq!(part_on(&rect(970, 100, 1030, 500), &screen), Some(rect(0, 0, 30, 400)));
+        // A screen that does not begin at 0, 0 (the one above the main screen).
+        let upper = rect(0, -600, 1000, 0);
+        assert_eq!(part_on(&rect(0, -20, 1000, 40), &upper), Some(rect(0, 0, 1000, 20)), "a dock sliding off its lower edge");
+    }
+}

@@ -220,6 +220,8 @@ fn place(pane: HWND, over: HWND) {
         let mut r = RECT::default();
         if GetWindowRect(over, &mut r).is_ok() {
             let _ = SetWindowPos(pane, Some(over), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            // A bar slid past its screen's edge is cut where the screen ends, and so is its glass.
+            gdi::cut_like(pane, over);
         }
     }
 }
@@ -259,6 +261,7 @@ pub fn refresh(wanted: bool) {
                 for (over, p) in g.panes.drain() {
                     unsafe {
                         let _ = RemoveWindowSubclass(HWND(over as *mut _), Some(followed), 1);
+                        gdi::forget(p.hwnd);
                         let _ = DestroyWindow(p.hwnd);
                     }
                 }
@@ -296,8 +299,10 @@ unsafe extern "system" fn followed(over: HWND, msg: u32, w: WPARAM, l: LPARAM, _
             let _ = RemoveWindowSubclass(over, Some(followed), 1);
             let pane = GLASS.try_with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.as_mut()?.panes.remove(&key))).ok().flatten();
             if let Some(p) = pane {
+                gdi::forget(p.hwnd);
                 let _ = DestroyWindow(p.hwnd);
             }
+            gdi::forget(over);
         },
         _ => {}
     }
