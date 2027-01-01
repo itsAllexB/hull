@@ -1720,6 +1720,7 @@ fn tile_menu(dock: HWND, hit: Hit) {
     const MIN: u32 = 5;
     const CLOSE: u32 = 6;
     const CLOSE_ALL: u32 = 7;
+    const ADMIN: u32 = 8;
     /// Its windows, from here.
     const WINDOW: u32 = 100;
     /// The most of them the menu lists.
@@ -1774,6 +1775,10 @@ fn tile_menu(dock: HWND, hit: Hit) {
     }
     if key.is_some() {
         e.push(Entry::item(OPEN, icon::PLUS, if window.is_some() { "New window" } else { "Open" }));
+        // A terminal is what is wanted so most: of the other apps, the search's menu starts a program so.
+        if key.as_deref().is_some_and(super::pins::is_terminal) {
+            e.push(Entry::item(ADMIN, icon::SHIELD, "Run as administrator"));
+        }
         if pinned {
             e.push(Entry::item(UNPIN, icon::UNPIN, "Unpin from dock"));
         } else {
@@ -1802,10 +1807,16 @@ fn tile_menu(dock: HWND, hit: Hit) {
         a.taskbar.menu_for = Some((dock, hit));
         gdi::invalidate(dock);
     });
+    let called = name.clone();
     let pick = move |id: u32| match id {
         OPEN => {
             if let Some(k) = &key {
                 super::pins::launch(k, &[]);
+            }
+        }
+        ADMIN => {
+            if let Some(k) = &key {
+                super::pins::launch_as_admin(k, &called);
             }
         }
         PIN | UNPIN => {

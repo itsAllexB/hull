@@ -170,6 +170,29 @@ pub fn launch(pin: &str, files: &[String]) {
     }
 }
 
+/// A terminal: Windows Terminal or PowerShell from the Store, or the program of one of them or of the Command Prompt.
+/// Those are the apps a tile's menu starts as administrator. Pure.
+pub fn is_terminal(pin: &str) -> bool {
+    let p = pin.to_lowercase();
+    if is_program(pin) {
+        return matches!(util::file_name(&p), "wt.exe" | "windowsterminal.exe" | "powershell.exe" | "pwsh.exe" | "cmd.exe");
+    }
+    // The family's name: `Microsoft.WindowsTerminal`, and `...Preview` and `...Canary` of it; `Microsoft.PowerShell` too.
+    let family = p.split('_').next().unwrap_or(&p);
+    is_store(pin) && ["microsoft.windowsterminal", "microsoft.powershell"].iter().any(|f| family.starts_with(f))
+}
+
+/// Starts the app as administrator: Windows asks first whether it may make changes to the PC. A Store app through its
+/// entry in the Apps folder, where Windows has this for the ones that can run so.
+pub fn launch_as_admin(pin: &str, name: &str) {
+    let p = pin.to_string();
+    if is_program(pin) {
+        super::opening::start(name, super::opening::Want { exe: Some(p.clone()), id: None }, move || apps::run_as(&p, "", true));
+    } else {
+        super::opening::start(name, super::opening::Want { exe: None, id: Some(p.clone()) }, move || apps::shell_execute(&format!("shell:AppsFolder\\{p}"), Some("runas")));
+    }
+}
+
 /// Opens the program's folder with it selected (programs only).
 pub fn show_in_folder(pin: &str) {
     if !is_program(pin) {
@@ -200,6 +223,23 @@ pub fn note_is_from(note_id: &str, note_app: &str, exe: Option<&str>, app_id: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_is_told_from_other_apps() {
+        for pin in [
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+            "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe!App",
+            "Microsoft.PowerShell_8wekyb3d8bbwe!App",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+        ] {
+            assert!(is_terminal(pin), "{pin}");
+        }
+        for pin in ["Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", r"C:\Windows\System32\notepad.exe", r"C:\Tools\mycmd.exe", "steam://rungameid/1", "Command Prompt"] {
+            assert!(!is_terminal(pin), "{pin}");
+        }
+    }
 
     #[test]
     fn pins_keep_their_place_and_hold_their_windows() {

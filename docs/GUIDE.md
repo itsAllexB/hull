@@ -411,8 +411,8 @@ you choose it. An address such as `github.com/vyeos` opens as one.
 The box takes text as any other does: the arrows, Home and End move in it (with Shift they choose), Ctrl+A, C, X and V,
 a click, a drag, a double click on a word.
 
-**A right click** (or Shift+F10) on an app or a file: open, run as administrator, pin to the dock, show in folder, copy its
-path, uninstall. Uninstall asks once more and then starts the app's own uninstaller; when Hull is not sure which that is (and
+**A right click** (or Shift+F10) on an app or a file: open, run as administrator (a program, or a terminal from the
+Store), pin to the dock, show in folder, copy its path, uninstall. Uninstall asks once more and then starts the app's own uninstaller; when Hull is not sure which that is (and
 for Store apps) it opens Windows' list of apps.
 
 Every app can be pinned to the dock from there. The dock keeps a program or a Store app, and its windows gather on the
@@ -741,7 +741,8 @@ bar, the island or the dock, also while these are hidden or windows may lie unde
   pin. Files dropped on a pinned app that is not running open in it.
 - **Right-click a tile** for Hull's menu, drawn above the tile, which stays lit while the menu is open. It has the app's
   name and logo, then New window (or Open), Pin to dock / Unpin from dock, Show in folder, Minimize (or Restore), Close
-  window, and Close all windows when there are several. Arrows, Enter and Esc work.
+  window, and Close all windows when there are several. Arrows, Enter and Esc work. A terminal (Windows Terminal,
+  PowerShell, the Command Prompt) has Run as administrator there too: Windows asks first.
 - **Badges**: a dot on an app's first tile says it has unread notifications (those waiting in the panel). A notification
   is matched to its app by app ID, then by program, then by name.
 

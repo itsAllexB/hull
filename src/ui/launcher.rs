@@ -936,6 +936,11 @@ fn menu_for(i: usize, at: (i32, i32)) {
         _ => None,
     };
     let runs = program.as_ref().is_some_and(|(p, _)| [".exe", ".bat", ".cmd", ".msi", ".com"].iter().any(|x| p.to_lowercase().ends_with(x)));
+    // A terminal from the Store is started so too, through its entry in the Apps folder.
+    let terminal = match &e.target {
+        apps::Target::Packaged(id) if super::pins::is_terminal(id) => Some(id.clone()),
+        _ => None,
+    };
     // What the dock keeps: a Store app's ID, or the program; of an app that has neither (a game's shortcut from Steam, a
     // console), the name "All apps" has for it (see `pins::is_program`).
     let pin = match (&e.target, &program) {
@@ -948,7 +953,7 @@ fn menu_for(i: usize, at: (i32, i32)) {
     let here = e.is_app && pinned_at(&config::get().search_pinned, id_of(&e)).is_some();
     let path = program.map(|p| (p.0, p.1));
     let mut v = vec![Row::item(1, icon::PLUS, "Open")];
-    if runs {
+    if runs || terminal.is_some() {
         v.push(Row::item(2, icon::SHIELD, "Run as administrator"));
     }
     if pin.is_some() {
@@ -977,6 +982,11 @@ fn menu_for(i: usize, at: (i32, i32)) {
         match (pick, path) {
             (1, _) => super::opening::entry(e),
             (2, Some((p, args))) => super::opening::start(&e.name.clone(), super::opening::Want::of(&apps::Target::Path(p.clone())), move || apps::run_as(&p, &args, true)),
+            (2, None) => {
+                if let Some(id) = terminal {
+                    super::pins::launch_as_admin(&id, &e.name);
+                }
+            }
             (3, _) => {
                 if let Some(k) = pin {
                     config::update(|c| if pinned { c.dock_pinned.retain(|x| !x.eq_ignore_ascii_case(&k)) } else { c.dock_pinned.push(k) });
