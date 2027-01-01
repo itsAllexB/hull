@@ -454,9 +454,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 (Some(Hit::Close(i)), _) | (Some(Hit::Card(i)), true) => close_window(i),
                 (Some(Hit::Card(i)), false) => pick(i),
                 (Some(Hit::Desktop(i)), _) => {
-                    let cur = with_app(|a| a.overview.desktops.1).unwrap_or(0);
                     close();
-                    crate::sys::desktops::switch(i as i32 - cur as i32);
+                    crate::sys::desktops::go(i);
                 }
                 (None, false) => leave(None),
                 _ => {}

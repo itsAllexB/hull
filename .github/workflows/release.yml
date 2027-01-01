@@ -40,7 +40,7 @@ jobs:
       # In the checkout, which starts empty, also on the laptop: a release has nothing in it from an earlier build.
       CARGO_TARGET_DIR: target
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -95,7 +95,7 @@ jobs:
           & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist\hull" "/DOutputDir=$PWD\dist" installer\windows\hull.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -109,8 +109,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: windows
           path: dist
@@ -173,8 +173,8 @@ jobs:
       && needs.windows-install.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

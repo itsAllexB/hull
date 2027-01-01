@@ -131,6 +131,11 @@ pub fn percent(v: f32) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
+/// "12%, 3.42 GHz". Pure.
+fn cpu_said(l: &Load) -> String {
+    l.mhz.map(|m| format!("{}, {}", percent(l.cpu), load::ghz(m))).unwrap_or_else(|| percent(l.cpu))
+}
+
 pub fn sky_icon(code: u32, daylight: bool) -> &'static str {
     match weather::sky(code).0 {
         Sky::Clear if daylight => icon::SUN,
@@ -206,10 +211,10 @@ impl Extras {
         let l = &self.load;
         let now = now();
         match id {
-            "cpu" => Tell { level: Some(l.cpu), sub: percent(l.cpu), warn: l.cpu > 0.92, graph: self.graphs[0].clone(), ..say(icon::CPU, percent(l.cpu)) },
+            "cpu" => Tell { level: Some(l.cpu), sub: cpu_said(l), warn: l.cpu > 0.92, graph: self.graphs[0].clone(), ..say(icon::CPU, percent(l.cpu)) },
             "memory" => Tell {
                 level: Some(l.memory),
-                sub: format!("{} of {}", load::size(l.memory_used), load::size(l.memory_total)),
+                sub: format!("{} of {}\n{} free", load::size(l.memory_used), load::size(l.memory_total), load::size(l.memory_free())),
                 warn: l.memory > 0.92,
                 graph: self.graphs[1].clone(),
                 ..say(icon::MEMORY, percent(l.memory))
@@ -443,7 +448,7 @@ pub fn tick() {
     };
     others &= !quiet;
     if load && !quiet {
-        follow_load();
+        follow_load(with_app(|a| wanted(a, &c, "cpu")) == Some(true));
     }
     let now = Instant::now();
     let due = |on: bool, at: &mut Option<Instant>, every: Duration| {
@@ -498,19 +503,20 @@ pub fn tick() {
 }
 
 /// Reads how busy the PC is every other second, on a thread that ends when nothing shows it any more.
-fn follow_load() {
+/// `speed`: the processor's is wanted from the first reading on.
+fn follow_load(speed: bool) {
     static RUNS: AtomicBool = AtomicBool::new(false);
     if RUNS.swap(true, Ordering::SeqCst) {
         return;
     }
-    spawn("hull-load", || {
+    spawn("hull-load", move || {
         let mut m = Meter::default();
-        m.read(true, true);
+        m.read(speed, true, true);
         std::thread::sleep(Duration::from_millis(400));
         // What of it shows: the rest is not read. The processor and the memory cost nothing.
-        let (mut net, mut disks) = (true, true);
+        let (mut speed, mut net, mut disks) = (speed, true, true);
         loop {
-            let l = m.read(net, disks);
+            let l = m.read(speed, net, disks);
             let (tx, rx) = std::sync::mpsc::channel();
             ui_call(move || {
                 let c = config::get();
@@ -524,7 +530,7 @@ fn follow_load() {
             if !on.contains(&true) {
                 break;
             }
-            (disks, net) = (on[2], on[3]);
+            (speed, disks, net) = (on[0], on[2], on[3]);
             std::thread::sleep(EVERY);
         }
         RUNS.store(false, Ordering::SeqCst);
@@ -998,7 +1004,7 @@ pub fn shot() {
     with_app(|a| {
         let x = &mut a.extras;
         let g = |k: f32| (0..READINGS).map(|i| ((i as f32 * k).sin() * 0.28 + 0.42 + (i as f32 * k * 2.7).cos() * 0.14).clamp(0.02, 1.0)).collect::<Vec<_>>();
-        x.load = Load { cpu: 0.37, memory: 0.61, memory_used: 10 << 30, memory_total: 16 << 30, disks: vec![load::Disk { letter: 'C', free: 212 << 30, total: 475 << 30 }, load::Disk { letter: 'D', free: 60 << 30, total: 931 << 30 }], down: 3_400_000, up: 260_000 };
+        x.load = Load { cpu: 0.37, mhz: Some(3420), memory: 0.61, memory_used: 10 << 30, memory_total: 16 << 30, disks: vec![load::Disk { letter: 'C', free: 212 << 30, total: 475 << 30 }, load::Disk { letter: 'D', free: 60 << 30, total: 931 << 30 }], down: 3_400_000, up: 260_000 };
         x.graphs = [g(0.31), g(0.07), g(0.23).into_iter().map(|v| v * 4e6).collect()];
         let day = |i: i64, code, high, low| weather::Day { day: today + i, code, high, low };
         x.weather = Some(Weather { degrees: 7, code: 2, daylight: true, days: vec![day(0, 2, 9, 3), day(1, 61, 8, 4), day(2, 3, 6, 1), day(3, 71, 1, -3), day(4, 0, 4, -2), day(5, 95, 5, 0)] });
@@ -1019,6 +1025,7 @@ pub fn shot() {
             place(limits::Tool::Claude, r"C:\Users\ana\.claude-lab", false, "lab@mail.example", limits::Link::Can),
             place(limits::Tool::Claude, r"C:\Users\ana\.claude-old", false, "", limits::Link::Other),
             place(limits::Tool::Codex, r"C:\Users\ana\.codex-work", false, "", limits::Link::Can),
+            place(limits::Tool::Antigravity, r"C:\Users\ana\.gemini\antigravity-cli", true, "", limits::Link::Can),
         ];
         x.in_use = InUse { mic: vec!["Video call".into()], camera: vec!["Video call".into()] };
         x.timer = Some(Timer { ends: 0, total: 1500, held: Some(1123), name: "Tea".into() });
@@ -1026,7 +1033,7 @@ pub fn shot() {
     });
 }
 
-/// Five plans of four companies, for a picture.
+/// Six plans of five companies, for a picture.
 pub fn shot_five() {
     with_app(|a| {
         let w = |label: &str, used, h: i64| limits::Window { label: label.into(), used, resets: Some(limits::unix_now() + h * 3600) };
@@ -1037,6 +1044,7 @@ pub fn shot_five() {
             acc(limits::CODEX, "Codex", "", "Plus", vec![w("5 h", 0.12, 4), w("7 d", 0.93, 30)]),
             acc("opencode.json", "OpenCode", "", "Go", vec![w("5 h", 0.35, 1), w("7 d", 0.51, 96)]),
             acc("gemini.json", "Gemini", "", "AI Pro", vec![w("24 h", 0.18, 9)]),
+            acc("antigravity-00000003.json", "Antigravity", "ana.smith@mail.example", "Pro", vec![w("Gemini 5 h", 0.24, 3), w("Gemini 7 d", 0.58, 82), w("Claude GPT 7 d", 0.05, 82)]),
         ];
         super::quick::redraw(a);
     });
@@ -1074,6 +1082,15 @@ mod tests {
         }
         assert!(!x.tell("event", true).nothing && x.tell("in-use", true).nothing);
         assert!(!x.tell("weather", true).nothing, "it says what is missing");
+    }
+
+    #[test]
+    fn the_processor_and_the_memory_say_more_than_a_share() {
+        let mut x = Extras { load: Load { cpu: 0.12, memory: 0.62, memory_used: 10 << 30, memory_total: 16 << 30, ..Default::default() }, ..Default::default() };
+        assert_eq!(x.tell("cpu", true).sub, "12%", "its speed is not known yet");
+        x.load.mhz = Some(3421);
+        assert_eq!((x.tell("cpu", true).sub.as_str(), x.tell("cpu", true).value.as_str()), ("12%, 3.42 GHz", "12%"));
+        assert_eq!(x.tell("memory", true).sub, "10.0 GB of 16.0 GB\n6.0 GB free");
     }
 
     #[test]

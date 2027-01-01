@@ -52,9 +52,13 @@ impl SnapPicker {
     }
 }
 
+/// Only real windows: not the desktop, and of Hull's own only Settings.
+fn takes(target: HWND) -> bool {
+    !target.is_invalid() && (util::window_pid(target) != std::process::id() || util::class_name(target) == "HullSettings") && crate::sys::tasks::is_task(target)
+}
+
 pub fn open(target: HWND) {
-    // Only real windows (not the desktop or our own).
-    if target.is_invalid() || util::window_pid(target) == std::process::id() || !crate::sys::tasks::is_task(target) {
+    if !takes(target) {
         return;
     }
     let Some(hwnd) = with_app(|a| {
@@ -93,7 +97,7 @@ fn size_of(h: HWND) -> (i32, i32) {
 
 /// A window began to move or be resized (EVENT_SYSTEM_MOVESIZESTART).
 pub fn drag_start(target: HWND) {
-    if target.is_invalid() || util::window_pid(target) == std::process::id() || !crate::sys::tasks::is_task(target) {
+    if !takes(target) {
         return;
     }
     let size = size_of(target);
@@ -286,6 +290,15 @@ fn pick(layout: usize, zone: usize) {
         snap::snap(target, *z);
         crate::sys::tasks::activate(target);
     }
+}
+
+/// The middle of a layout's zone on the screen, while the picker is open (`selftest settings`).
+pub fn zone_middle(layout: usize, zone: usize) -> Option<(i32, i32)> {
+    with_app(|a| {
+        let sp = &a.snap;
+        sp.zones.iter().find(|(_, l, z)| sp.open && (*l, *z) == (layout, zone)).map(|(r, _, _)| (sp.origin.0 + sp.surf.px(r.cx()), sp.origin.1 + sp.surf.px(r.cy())))
+    })
+    .flatten()
 }
 
 fn zone_at(x: i32, y: i32) -> Option<(usize, usize)> {

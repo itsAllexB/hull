@@ -7,15 +7,23 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::System::Performance::{PDH_FMT, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR, w};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Disk {
     pub letter: char,
     pub free: u64,
     pub total: u64,
+}
+
+impl Load {
+    /// What programs can still have.
+    pub fn memory_free(&self) -> u64 {
+        self.memory_total.saturating_sub(self.memory_used)
+    }
 }
 
 impl Disk {
@@ -29,6 +37,8 @@ impl Disk {
 pub struct Load {
     /// 0 to 1.
     pub cpu: f32,
+    /// How fast the processor runs, in MHz, over all its cores (None: not asked, or not known yet).
+    pub mhz: Option<u32>,
     pub memory: f32,
     pub memory_used: u64,
     pub memory_total: u64,
@@ -43,6 +53,7 @@ pub struct Load {
 pub struct Meter {
     /// Idle and all processor time so far.
     cpu: Option<(u64, u64)>,
+    speed: Option<Speed>,
     net: Option<(u64, u64, Instant)>,
     disks: Option<(Vec<Disk>, Instant)>,
 }
@@ -65,6 +76,58 @@ fn cpu_times() -> Option<(u64, u64)> {
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
     // The kernel's time has the idle time in it.
     Some((ticks(idle), ticks(kernel) + ticks(user)))
+}
+
+/// The processor's speed as Task Manager reckons it: the speed it is made for, times how much of that it does. Both are
+/// Windows' performance counters; what `CallNtPowerInformation` calls the current speed never moves on many PCs.
+struct Speed {
+    query: PDH_HQUERY,
+    share: PDH_HCOUNTER,
+    made_for: PDH_HCOUNTER,
+}
+
+impl Speed {
+    /// Takes a tenth of a second the first time.
+    fn open() -> Option<Speed> {
+        unsafe {
+            let mut s = Speed { query: PDH_HQUERY::default(), share: PDH_HCOUNTER::default(), made_for: PDH_HCOUNTER::default() };
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut s.query) != 0 {
+                return None;
+            }
+            // From here on the query is closed when this goes.
+            let ok = PdhAddEnglishCounterW(s.query, w!(r"\Processor Information(_Total)\% Processor Performance"), 0, &mut s.share) == 0
+                && PdhAddEnglishCounterW(s.query, w!(r"\Processor Information(_Total)\Processor Frequency"), 0, &mut s.made_for) == 0;
+            ok.then_some(s)
+        }
+    }
+
+    /// Since the last time it was asked; the first time there is nothing to compare with.
+    fn read(&self) -> Option<u32> {
+        let value = |c: PDH_HCOUNTER| unsafe {
+            let mut v = PDH_FMT_COUNTERVALUE::default();
+            // PDH_FMT_NOCAP100: above 100% is what it does beyond what it is made for.
+            let ok = PdhGetFormattedCounterValue(c, PDH_FMT(PDH_FMT_DOUBLE.0 | 0x8000), None, &mut v) == 0;
+            ok.then(|| v.Anonymous.doubleValue)
+        };
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return None;
+        }
+        mhz(value(self.share)?, value(self.made_for)?)
+    }
+}
+
+impl Drop for Speed {
+    fn drop(&mut self) {
+        unsafe {
+            PdhCloseQuery(self.query);
+        }
+    }
+}
+
+/// `share` percent of the speed it is made for. Pure.
+fn mhz(share: f64, made_for: f64) -> Option<u32> {
+    let v = share / 100.0 * made_for;
+    (v.is_finite() && v >= 1.0).then_some(v.round() as u32)
 }
 
 /// Bytes received and sent so far, over every adapter that is a real one (a VPN's goes over it, and would count twice).
@@ -104,9 +167,17 @@ pub fn disks() -> Vec<Disk> {
 }
 
 impl Meter {
-    /// `net` and `disks`: whether they are wanted. They are what takes time.
-    pub fn read(&mut self, net: bool, disks: bool) -> Load {
+    /// `speed` (the processor's), `net` and `disks`: whether they are wanted. They are what takes time.
+    pub fn read(&mut self, speed: bool, net: bool, disks: bool) -> Load {
         let mut l = Load::default();
+        if !speed {
+            self.speed = None;
+        } else {
+            if self.speed.is_none() {
+                self.speed = Speed::open();
+            }
+            l.mhz = self.speed.as_ref().and_then(Speed::read);
+        }
         if disks && self.disks.as_ref().is_none_or(|d| d.1.elapsed() >= DISKS_FOR) {
             self.disks = Some((self::disks(), Instant::now()));
         }
@@ -149,6 +220,11 @@ pub fn size(b: u64) -> String {
     if u == 0 || v >= 99.5 { format!("{v:.0} {}", UNITS[u]) } else { format!("{v:.1} {}", UNITS[u]) }
 }
 
+/// "3.42 GHz", as Task Manager says it. Pure.
+pub fn ghz(mhz: u32) -> String {
+    format!("{:.2} GHz", mhz as f64 / 1000.0)
+}
+
 /// A speed in as few letters as say it: "3.2M", "640K", "0". Pure.
 pub fn speed(b: u64) -> String {
     if b < 1024 {
@@ -177,10 +253,42 @@ mod tests {
     }
 
     #[test]
+    fn the_speed_goes_beyond_what_it_is_made_for() {
+        assert_eq!((mhz(147.6, 2000.0), mhz(20.0, 3400.0)), (Some(2952), Some(680)));
+        assert_eq!([mhz(0.0, 2000.0), mhz(100.0, 0.0), mhz(f64::NAN, 2000.0)], [None; 3], "not known");
+        assert_eq!([ghz(2952), ghz(680), ghz(5000)], ["2.95 GHz", "0.68 GHz", "5.00 GHz"]);
+    }
+
+    #[test]
+    fn free_is_what_is_not_used() {
+        let l = Load { memory_used: 10 << 30, memory_total: 16 << 30, ..Default::default() };
+        assert_eq!(size(l.memory_free()), "6.0 GB");
+        assert_eq!(Load { memory_used: 2, memory_total: 1, ..Default::default() }.memory_free(), 0);
+    }
+
+    /// The processor's speed and the free memory, from Windows and in its own words, for a comparison by hand:
+    /// `cargo test --bin hull readings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn readings() {
+        let mut m = Meter::default();
+        let t = Instant::now();
+        m.read(true, false, false);
+        println!("first reading {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_secs(1));
+            let t = Instant::now();
+            let l = m.read(true, false, false);
+            println!("{} {} MB free, {:.2} ms", l.mhz.map(ghz).unwrap_or("not known".into()), l.memory_free() >> 20, t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    #[test]
     fn a_reading_makes_sense() {
         let mut m = Meter::default();
-        m.read(true, true);
-        let l = m.read(true, true);
+        m.read(false, true, true);
+        let l = m.read(false, true, true);
+        assert!(l.mhz.is_none() && m.speed.is_none(), "not asked");
         assert!(!l.disks.is_empty());
         assert!((0.0..=1.0).contains(&l.cpu) && l.memory > 0.0 && l.memory <= 1.0);
         assert!(l.memory_used <= l.memory_total);

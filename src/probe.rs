@@ -25,6 +25,7 @@ pub fn run(part: &str, args: &[String]) {
             }
         }
         "startup" => startup(),
+        "desktop" => desktop(),
         "sign-in" => println!("{}", sys::sign_in::said()),
         "taskbars" => taskbars(),
         "tray" => tray(args),
@@ -45,7 +46,7 @@ pub fn run(part: &str, args: &[String]) {
             apps(&["10".to_string()]);
         }
         _ => {
-            eprintln!("unknown part '{part}'. Parts: mode tasks apps files search audio brightness status notify startup sign-in taskbars tray update limits pins all");
+            eprintln!("unknown part '{part}'. Parts: mode tasks apps files search audio brightness status notify startup sign-in taskbars tray desktop update limits pins all");
         }
     })
 }
@@ -89,6 +90,39 @@ fn mode() {
     if m == Mode::Beside {
         println!("(Hull would run beside Explorer: nothing of Explorer's is changed unless asked)");
     }
+}
+
+/// What Hull's menu on the desktop goes by: where Explorer's icons are, and what asking takes. Not their names.
+fn desktop() {
+    use sys::desk_click::{Icons, clear};
+    unsafe {
+        use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let t = std::time::Instant::now();
+    let Some(icons) = Icons::find() else { return println!("Explorer's desktop was not found") };
+    println!("found in {:?}; Windows shows its icons: {}", t.elapsed(), icons.shown());
+    let t = std::time::Instant::now();
+    let Some(places) = icons.places() else { return println!("Explorer does not say where they are") };
+    println!("{} icons read in {:?}", places.len(), t.elapsed());
+    // New folder asks it to open the name for typing.
+    let answers = crate::aside::explorers_desktop().and_then(|v| unsafe { v.Folder()?.Items()?.Count() });
+    println!("Explorer answers for its desktop: {}", answers.map_or_else(|e| e.message(), |n| format!("{n} things on it")));
+    let s = crate::ui::gdi::screen();
+    let (mut asked, mut wrong, mut longest) = (0, 0, std::time::Duration::ZERO);
+    for y in (s.top..s.bottom).step_by(40) {
+        for x in (s.left..s.right).step_by(40) {
+            let t = std::time::Instant::now();
+            let icon = icons.at((x, y));
+            longest = longest.max(t.elapsed());
+            asked += 1;
+            wrong += (icon != Some(false) && clear(&places, (x, y))) as u32;
+        }
+    }
+    let t = std::time::Instant::now();
+    let free = (0..1000).filter(|i| sys::desk_click::is_desktop((s.left + (s.right - s.left) * i / 1000, (s.top + s.bottom) / 2))).count();
+    println!("the hook's own look at what is under the pointer: {:?} each ({free} of 1000 points were the desktop, with no window over it)", t.elapsed() / 1000);
+    println!("{asked} points of the main screen asked about one by one, {longest:?} at most: {wrong} with an icon where the places say there is none");
 }
 
 fn tasks() {

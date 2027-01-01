@@ -120,7 +120,8 @@ fn percent(u: f32) -> String {
     format!("{:.0}%", u * 100.0)
 }
 
-/// `hull limits claude` as Claude Code's status line: writes its limits down and prints a line for it. Pure.
+/// `hull limits claude` as Claude Code's status line, and `hull limits antigravity` as Antigravity's: writes the limits down and
+/// prints a line for it. Pure.
 fn status_line(j: &J, a: Option<&limits::Account>) -> String {
     let mut v: Vec<String> = j.get("model").and_then(|m| m.get("display_name")).and_then(J::str).map(str::to_string).into_iter().collect();
     v.extend(a.into_iter().flat_map(|a| &a.windows).map(|w| format!("{} {}", w.label, percent(w.used))));
@@ -143,6 +144,14 @@ pub fn limits(cx: &Cx, a: &[&str]) -> Res {
                 let _ = limits::keep(&limits::signed(x.clone(), &limits::claude_folder()));
             }
             println!("{}", status_line(&j, acc.as_ref()));
+        }
+        Some("antigravity") => {
+            let acc = limits::antigravity(&input()?, limits::unix_now());
+            if let Some(x) = &acc {
+                let _ = limits::keep(x);
+            }
+            // Its own line, above this one, names the model.
+            println!("{}", status_line(&J::Null, acc.as_ref()));
         }
         Some(x) => return Err(usage(x)),
     }

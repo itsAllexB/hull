@@ -14,8 +14,10 @@
 //! - `commands`: runs the search palette's commands the way a user does (its name, then Enter) and checks what each did. Not
 //!   those that would cut the PC off (Wi-Fi, Bluetooth, airplane mode, lock); sleeping and shutting down only up to the point
 //!   where Windows would be told. Takes the keyboard for about a minute, and puts back what it changes.
-//! - `dock`: with the real mouse, a click on a tile minimizes and brings back, previews stay and show their window, and
-//!   apps started from a pin or from search open in front.
+//! - `dock`: with the real mouse, a click on a tile minimizes and brings back, also on the outermost pixels of all four edges
+//!   in both shapes and on items in two rows, previews stay and show their window, and apps started from a pin or from search open in front.
+//! - `edges`: with the real mouse, the hidden dock comes out wherever its edge is touched, in the corners too and when another
+//!   program has a window there, and what is on it can be clicked at the very edge; not under a full-screen window.
 //! - `shelf`: with the real mouse, files and things that are no files yet are dragged from another program onto the shelf,
 //!   also with the dock hidden, and all of them out again into that program.
 //! - `picker`: with the real mouse, a colour is picked from a window of known colours, and copied (only when the clipboard
@@ -24,8 +26,14 @@
 //!   back where they belong. Covers the screen for some seconds at a time, about 25 s in all.
 //! - `banner`: Hull runs with banners on; a test notification is posted through Windows, Hull's banner must show it; the
 //!   notification is removed again.
-//! - `desktops`: a window of another program is taken to the next desktop and back. Takes nothing over; needs two desktops,
-//!   and changes between them for some seconds.
+//! - `items`: what items of the bar and the dock do, in Hull's own windows: scrolling over the volume turns it, either way
+//!   round; the battery has its place, says what Windows does and opens the control centre; the
+//!   processor's speed is read while its page or its item shows, and not before. Presses no key and moves no pointer; the volume goes up and down by 5% and is put back.
+//! - `desktops [--five]`: a window of another program is taken to the next desktop and back, and the time to switch one and
+//!   several desktops is measured. Takes nothing over; needs two desktops, and changes between them for half a minute.
+//!   `--five` opens what is missing of five, for four steps at once, and closes it again.
+//! - `desktop-menu`: with the real mouse, a right click on the empty desktop opens Hull's menu, and Windows' where it should;
+//!   how long each takes. Minimizes every window meanwhile, and changes no files.
 //! - `notes`: a click on a notification brings its app to the front, from each place one shows and whether the app runs, is
 //!   minimized or has to start.
 //!
@@ -146,7 +154,7 @@ fn exe_of(hwnd: HWND) -> String {
 
 pub fn run(part: &str, args: &[String]) {
     // Not the parts a test starts beside itself, nor Shell mode's, which go together and end Explorer.
-    let beside = ["tray-client", "tray-silent", "dummy", "dummy-dialog", "shelf-client", "startup-mark", "give-back"];
+    let beside = ["tray-client", "tray-silent", "dummy", "dummy-dialog", "corners", "shelf-client", "startup-mark", "give-back"];
     let shell_mode = ["exit-explorer", "store", "shell", "restore-explorer"];
     if !part.is_empty() && !beside.contains(&part) {
         aside::use_a_copy();
@@ -178,15 +186,21 @@ pub fn run(part: &str, args: &[String]) {
         "panels" => panels(),
         "glass" => glass(),
         "fullscreen" => fullscreen(),
+        "settings" => settings(),
         "speed" => speed(),
         "frames" => frames(),
         "commands" => commands(),
         "dock" => dock(),
+        "edges" => edges(),
+        "corners" => corners(),
+        "in-the-way" => in_the_way(),
         "shelf" => shelf(),
         "shelf-client" => shelf_client(),
         "picker" => picker(),
         "swipes" => swipes(),
-        "desktops" => desktops(),
+        "items" => items(),
+        "desktops" => desktops(args.iter().any(|a| a == "--five")),
+        "desktop-menu" => desktop_menu(),
         "desktops-away" => {
             if let Some((to, _)) = next_desktop() {
                 let _ = util::with_mta(|| sys::desktops::carry(unsafe { FindWindowW(w!("HullTestWindow"), PCWSTR::null()).unwrap_or_default() }, to));
@@ -199,7 +213,7 @@ pub fn run(part: &str, args: &[String]) {
             show_desktop_check(HWND::default());
             finish();
         }
-        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | glass | fullscreen | swipes | desktops | dock | shelf | picker | speed | frames | commands"),
+        _ => println!("hull selftest tray | keys [--edge] | launch | banner | notes | panels | glass | fullscreen | settings | swipes | desktops [--five] | desktop-menu | dock | edges | in-the-way | items | shelf | picker | speed | frames | commands"),
     }
 }
 
@@ -1883,6 +1897,8 @@ fn drive_fullscreen(dummy_out: &Arc<Mutex<Vec<String>>>) {
     let small = || wear(WS_OVERLAPPEDWINDOW, RECT { left: 300, top: 200, right: 900, bottom: 640 });
     // Those there are: the last two are other screens'.
     let shown = || BARS.iter().filter(|c| visible(**c)).count();
+    // Started under something that covers the screen, they come out one after another.
+    std::thread::sleep(Duration::from_millis(1000));
     let all = shown();
     // World of Warcraft's window, and what most other games and videos use.
     for (name, style) in [("maximized without a frame", WS_POPUP | WS_MAXIMIZE), ("without a frame", WS_POPUP)] {
@@ -1914,19 +1930,22 @@ fn drive_fullscreen(dummy_out: &Arc<Mutex<Vec<String>>>) {
     std::thread::sleep(Duration::from_millis(1500));
     check("an ordinary maximized window hides none", shown() == all, format!("{} of {all} show", shown()));
     small();
-    ask(|| {
-        ui::with_app(|a| {
-            // Out as if just reached for, with the whole of their delay before them.
-            for r in [&mut a.dock_reveal, &mut a.bar_reveal] {
-                *r = ui::autohide::Reveal::new();
-                r.enabled = true;
-            }
-            ui::gdi::invalidate(a.taskbar.hwnd);
-            ui::gdi::invalidate(a.topbar.hwnd);
+    // Out as if just reached for, with the whole of their delay before them.
+    let come_out = || {
+        ask(|| {
+            ui::with_app(|a| {
+                for r in [&mut a.dock_reveal, &mut a.bar_reveal] {
+                    *r = ui::autohide::Reveal::new();
+                    r.enabled = true;
+                }
+                ui::gdi::invalidate(a.taskbar.hwnd);
+                ui::gdi::invalidate(a.topbar.hwnd);
+            });
+            ui::autohide::wake();
         });
-        ui::autohide::wake();
-    });
-    std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    come_out();
     let out = places();
     wear(WS_POPUP, screen);
     let hid = wait_until(2000, || shown() == 0);
@@ -1936,6 +1955,170 @@ fn drive_fullscreen(dummy_out: &Arc<Mutex<Vec<String>>>) {
     std::thread::sleep(Duration::from_millis(300));
     let at = |r: [RECT; 2]| r.map(|r| r.top);
     check("auto-hidden and out when covered: away after it", out[0].top < away[0].top - 20 && out[1].top > away[1].top + 20 && hid && back && places() == away, format!("dock and bar at {:?}, away {:?}, out {:?}", at(places()), at(away), at(out)));
+
+    // Hidden as on a PC with several screens: past the edge there could be another one.
+    ui::screens::TRYING.store(true, std::sync::atomic::Ordering::SeqCst);
+    ask(ui::place_bars);
+    std::thread::sleep(Duration::from_millis(500));
+    let kept = places();
+    let inside = |r: &RECT| r.left >= screen.left && r.top >= screen.top && r.right <= screen.right && r.bottom <= screen.bottom;
+    let speck = |r: &RECT| r.right - r.left == 1 && r.bottom - r.top == 1;
+    check("beside other screens: hidden within its own", kept.iter().all(|r| inside(r) && speck(r)) && inside(&frame_of(w!("HullIsland"))), format!("dock {}, bar {}, island {}", fmt(kept[0]), fmt(kept[1]), fmt(frame_of(w!("HullIsland")))));
+    // Its strip is under the pointer there, not the dock or the bar. (Explorer can have a window of its own in a corner.)
+    let under = |x: i32, y: i32| util::class_name(unsafe { WindowFromPoint(POINT { x, y }) });
+    let ends = [(screen.left, screen.bottom - 1), ((screen.left + screen.right) / 2, screen.bottom - 1), (screen.left, screen.top), ((screen.left + screen.right) / 2, screen.top)].map(|(x, y)| under(x, y));
+    check("the edge can be touched all along", ends.iter().all(|c| c == "HullEdge" || c == "XamlExplorerHostIslandWindow") && ends[3] == "HullEdge", format!("{ends:?}"));
+    come_out();
+    let again = places();
+    check("out as ever", again == out, format!("dock {} and bar {}, were {} and {}", fmt(again[0]), fmt(again[1]), fmt(out[0]), fmt(out[1])));
+    std::thread::sleep(Duration::from_millis(3500));
+    let gone = places();
+    check("and hidden within it again after sliding", gone == kept, format!("dock {}, bar {}", fmt(gone[0]), fmt(gone[1])));
+    ui::screens::TRYING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Hull's own Settings is snapped and maximized as any other window: dragged with the real mouse, and with Win+arrows.
+fn settings() {
+    let driver = std::thread::spawn(|| {
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        settings_checks();
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(120), ..Default::default() });
+    let _ = driver.join();
+    finish();
+}
+
+fn settings_checks() {
+    use sys::snap::{Zone, work_area, zone_rect};
+    if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) {
+        check("setup", false, "Hull did not start");
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    // Its layouts, without the rest of what Hull takes over. Beside Explorer the edges are Windows' own.
+    ui::DRAGS.store(true, std::sync::atomic::Ordering::SeqCst);
+    // A new one each time: in the middle, with its own size.
+    let open = || {
+        ask(ui::settings::close);
+        wait_until(2000, || !visible(w!("HullSettings")));
+        ask(|| ui::settings::open_at("dock"));
+        let h = ours(w!("HullSettings"));
+        wait_until(2000, || visible(w!("HullSettings")) && fg() == h);
+        std::thread::sleep(Duration::from_millis(500));
+        h
+    };
+    let h = open();
+    let own = frame(h);
+    let size = |r: RECT| (r.right - r.left, r.bottom - r.top);
+    let work = work_area(h);
+    if !check("setup", visible(w!("HullSettings")) && fg() == h, format!("Settings in front, {} of {}", fmt(own), fmt(work))) {
+        return;
+    }
+    // A bare part of its header, where nothing lies over it.
+    let grab = || {
+        let r = frame(h);
+        let at = |x: i32, y: i32| unsafe { SendMessageW(h, WM_NCHITTEST, None, Some(LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize))).0 == HTCAPTION as isize && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == h };
+        (r.top..r.top + (r.bottom - r.top) / 3).step_by(12).find_map(|y| (3..8).map(|i| r.left + (r.right - r.left) * i / 10).find(|x| at(*x, y) && at(*x, y + 8)).map(|x| (x, y + 4)))
+    };
+    // By its header along `way`, and let go at the end of it.
+    let drag = |way: &[(i32, i32)]| {
+        let Some(mut from) = grab() else { return false };
+        point(from.0, from.1, Default::default());
+        std::thread::sleep(Duration::from_millis(100));
+        point(from.0, from.1, MOUSEEVENTF_LEFTDOWN);
+        std::thread::sleep(Duration::from_millis(100));
+        for to in way {
+            for i in 1..=12 {
+                point(from.0 + (to.0 - from.0) * i / 12, from.1 + (to.1 - from.1) * i / 12, Default::default());
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            from = *to;
+        }
+        point(from.0, from.1, MOUSEEVENTF_LEFTUP);
+        true
+    };
+    let whole = || ask(ui::settings::whole).unwrap_or_default();
+    let there = |name: &str, want: RECT, zoomed: bool| {
+        let ok = wait_until(2500, || near(frame(h), want) && unsafe { IsZoomed(h) }.as_bool() == zoomed);
+        std::thread::sleep(Duration::from_millis(300));
+        let (fits, zoom) = whole();
+        check(name, ok && fits, format!("window {} want {}, maximized {}; drawn as large as that {fits}, at {:.0}%", fmt(frame(h)), fmt(want), unsafe { IsZoomed(h) }.as_bool(), zoom * 100.0));
+    };
+    let (middle, half) = (((work.left + work.right) / 2, (work.top + work.bottom) / 2), |x: f32| zone_rect(work, Zone(x, 0.0, 0.5, 1.0)));
+    let away = |name: &str| {
+        let dragged = drag(&[middle]);
+        let back = wait_until(2500, || size(frame(h)) == size(own));
+        std::thread::sleep(Duration::from_millis(300));
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let r = frame(h);
+        let held = p.x > r.left && p.x < r.right && p.y > r.top && p.y < (r.top + r.bottom) / 2;
+        check(name, dragged && back && held && whole() == (true, 1.0), format!("window {}, it was {}; the pointer on it {held}", fmt(r), fmt(own)));
+    };
+    for (edge, to, want, zoomed) in [("left", (work.left, middle.1), half(0.0), false), ("right", (work.right - 1, middle.1), half(0.5), false), ("top", (middle.0, work.top), work, true)] {
+        let h = open();
+        let dragged = drag(&[to]);
+        there(&format!("dragged to the {edge}"), want, zoomed);
+        if !dragged {
+            check("its header can be grabbed", false, format!("nothing to hold in {}", fmt(frame(h))));
+        }
+        away(&format!("dragged away from the {edge}: its own size again"));
+    }
+
+    // Hull's layouts at the top: the upper left quarter of the fifth.
+    open();
+    // They come up within 48 DIPs of the screen's top, whatever the bar takes of that.
+    let top = (middle.0, ui::gdi::screen().top + ui::gdi::px(h, 40));
+    if let Some(from) = grab() {
+        point(from.0, from.1, Default::default());
+        std::thread::sleep(Duration::from_millis(100));
+        point(from.0, from.1, MOUSEEVENTF_LEFTDOWN);
+        std::thread::sleep(Duration::from_millis(100));
+        let glide = |a: (i32, i32), b: (i32, i32)| {
+            for i in 1..=12 {
+                point(a.0 + (b.0 - a.0) * i / 12, a.1 + (b.1 - a.1) * i / 12, Default::default());
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        glide(from, top);
+        let offered = wait_until(1500, || visible(w!("HullSnap")));
+        std::thread::sleep(Duration::from_millis(300));
+        let p = ask(|| ui::snap_picker::zone_middle(4, 0)).flatten().unwrap_or(top);
+        glide(top, p);
+        std::thread::sleep(Duration::from_millis(300));
+        point(p.0, p.1, MOUSEEVENTF_LEFTUP);
+        check("dragged to the top it is offered the layouts", offered, format!("the picker shows {offered}, the quarter at {p:?}"));
+        there("let go on one of their places", zone_rect(work, Zone(0.0, 0.0, 0.5, 0.5)), false);
+        away("dragged away from there: its own size again");
+    } else {
+        check("dragged to the top it is offered the layouts", false, "nothing of its header to hold");
+    }
+
+    for (vk, name, want, zoomed) in [(0x25u16, "Win+Left", half(0.0), false), (0x27, "Win+Right", half(0.5), false), (0x26, "Win+Up", work, true)] {
+        open();
+        // In Shell mode they are Hull's own, which this test does not turn on.
+        if explorer_is_shell() {
+            chord(WIN, vk);
+            there(name, want, zoomed);
+        }
+    }
+    if explorer_is_shell() {
+        chord(WIN, 0x28);
+        let back = wait_until(2500, || size(frame(h)) == size(own));
+        std::thread::sleep(Duration::from_millis(300));
+        check("Win+Down after it: its own size again", back && whole() == (true, 1.0), format!("window {}, it was {}", fmt(frame(h)), fmt(own)));
+    }
+    ask(ui::settings::close);
 }
 
 /// Where one of Hull's own windows is, whatever is drawn in it.
@@ -2046,6 +2229,168 @@ fn speed() {
     ui::run(ui::Options { no_startup: true, quit_after: Some(300), use_config: true, ..Default::default() });
     let _ = driver.join();
     finish();
+}
+
+/// Items of the bar and the dock, asked and told by messages to Hull's own windows (see the top of the file).
+fn items() {
+    let driver = std::thread::spawn(|| {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(4));
+        items_scrolled();
+        items_battery();
+        items_load();
+        unsafe {
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(90), use_config: true, ..Default::default() });
+    let _ = driver.join();
+    finish();
+}
+
+/// Other settings for the items' test, on the copy it works with, and time for them to be laid out and drawn.
+fn items_with(f: impl FnOnce(&mut ui::config::Config) + Send + 'static) {
+    let _ = ask(move || {
+        ui::config::update(f);
+        ui::apply_config(&ui::config::get(), false);
+        ui::apply_layout_change();
+    });
+    std::thread::sleep(Duration::from_millis(700));
+}
+
+/// Where an item is, on the bar or the dock: the window, and its place on the screen.
+fn item_place(id: &'static str) -> Option<(HWND, RECT)> {
+    let at = ask(move || {
+        let s = ui::gdi::screen();
+        ui::topbar::item_rect(id, &s).or_else(|| ui::taskbar::item_rect(id, &s)).map(|(h, r)| (h.0 as isize, r))
+    });
+    at.flatten().map(|(h, r)| (HWND(h as *mut _), r))
+}
+
+fn items_scrolled() {
+    let volume = || ask(sys::audio::get).flatten();
+    let Some(first) = volume() else {
+        println!("this PC has no sound output: scrolling over the volume is not tried");
+        return;
+    };
+    // Room for a step either way.
+    let start = first.level.clamp(0.1, 0.9);
+    let _ = ask(move || sys::audio::set_level(start));
+    std::thread::sleep(Duration::from_millis(300));
+    for reversed in [false, true] {
+        for place in ["bar", "dock", "control centre"] {
+            items_with(move |c| {
+                (c.bar_auto_hide, c.dock_auto_hide, c.reverse_levels) = (false, false, reversed);
+                c.controls = vec!["volume".into()];
+                c.set_zone("volume", Some(if place == "dock" { 4 } else { 2 }));
+            });
+            if place == "control centre" {
+                let _ = ask(|| ui::commands::run("control"));
+                std::thread::sleep(Duration::from_millis(900));
+            }
+            let at = if place == "control centre" {
+                ask(|| ui::quick::volume_at().map(|(h, p)| (h.0 as isize, p))).flatten().map(|(h, p)| (HWND(h as *mut _), p))
+            } else {
+                item_place("volume").map(|(h, r)| (h, ((r.left + r.right) / 2, (r.top + r.bottom) / 2)))
+            };
+            let level = || volume().map_or(-1.0, |v| v.level);
+            let turn = |delta: i16| {
+                if let Some((h, (x, y))) = at {
+                    unsafe {
+                        let _ = PostMessageW(Some(h), WM_MOUSEWHEEL, WPARAM((delta as u16 as usize) << 16), LPARAM(((y as u16 as isize) << 16) | x as u16 as isize));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(400));
+                level()
+            };
+            let was = level();
+            let (up, down) = (turn(120), turn(-120));
+            let ok = if reversed { up < was - 0.01 && down > up + 0.01 } else { up > was + 0.01 && down < up - 0.01 };
+            check(&format!("scrolling over the volume, {place}{}", if reversed { ", reversed" } else { "" }), ok, format!("{was:.2}, up {up:.2}, down {down:.2}"));
+            if place == "control centre" {
+                let _ = ask(|| ui::commands::is_open("control") == Some(true) && ui::commands::run("control"));
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        }
+    }
+    let _ = ask(move || {
+        let _ = sys::audio::set_level(first.level);
+        let _ = sys::audio::set_muted(first.muted);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let now = volume();
+    check("the volume is as it was", now.is_some_and(|v| (v.level - first.level).abs() < 0.01 && v.muted == first.muted), format!("{first:?}, now {now:?}"));
+}
+
+fn items_battery() {
+    let has = sys::status::battery().is_some_and(|b| b.percent.is_some());
+    for (host, zone) in [("bar", 2), ("dock", 4)] {
+        let mut long = Vec::new();
+        for size in [ui::config::Size::Small, ui::config::Size::Medium] {
+            items_with(move |c| {
+                (c.bar_auto_hide, c.dock_auto_hide) = (false, false);
+                c.set_item_size("battery", size);
+                c.set_zone("battery", Some(zone));
+            });
+            long.push(item_place("battery").map_or(0, |(_, r)| r.right - r.left));
+        }
+        check(&format!("the battery's item, {host}"), if has { long[0] > 0 && long[1] > long[0] } else { long == [0, 0] }, format!("a battery {has}; {} pixels small, {} medium", long[0], long[1]));
+        let Some((h, r)) = item_place("battery").filter(|_| has) else { continue };
+        let said = ask(|| ui::with_app(|a| ui::topbar::say(a, ui::topbar::Hit::Ctl("battery")).0)).flatten().unwrap_or_default();
+        let is = sys::status::battery().map(|b| b.said()).unwrap_or_default();
+        // It may have gone on by a minute or a percent since it was read.
+        check(&format!("what the battery says, {host}"), said == is || said.starts_with("Battery ") && said.contains(" left") == is.contains(" left"), format!("{said:?}, Windows now: {is:?}"));
+        let mut p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut p);
+        }
+        let open = || ask(|| ui::commands::is_open("control")).flatten() == Some(true);
+        let press = || unsafe {
+            for m in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                let _ = PostMessageW(Some(h), m, WPARAM(0), LPARAM(((p.y as u16 as isize) << 16) | p.x as u16 as isize));
+            }
+        };
+        press();
+        let opened = wait_until(2000, open);
+        std::thread::sleep(Duration::from_millis(600));
+        press();
+        let closed = wait_until(2000, || !open());
+        check(&format!("the battery opens the control centre and closes it, {host}"), opened && closed, format!("opened {opened}, closed {closed}"));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn items_load() {
+    let speed = || ask(|| ui::with_app(|a| a.extras.load.mhz)).flatten().flatten();
+    let only = |shown: Option<&'static str>| {
+        items_with(move |c| {
+            for i in ["cpu", "memory", "disk", "network"] {
+                c.set_zone(i, None);
+            }
+            c.set_zone(shown.unwrap_or("bell"), Some(2));
+        })
+    };
+    let page = || {
+        let _ = ask(|| ui::quick::toggle_detail("cpu"));
+    };
+    only(None);
+    // What was read for the user's own items, before.
+    let _ = ask(|| ui::with_app(|a| a.extras.load.mhz = None));
+    std::thread::sleep(Duration::from_secs(3));
+    let before = speed();
+    page();
+    let known = wait_until(9000, || speed().is_some());
+    let on_page = speed();
+    page();
+    check("the processor's speed is read for its page, and not before", before.is_none() && known && on_page.is_some_and(|m| (200..8000).contains(&m)), format!("before {before:?}, on the page {:?}", on_page.map(sys::load::ghz)));
+    only(Some("memory"));
+    let gone = wait_until(9000, || speed().is_none());
+    only(Some("cpu"));
+    let again = wait_until(9000, || speed().is_some());
+    check("the processor's speed is read for its item, and not for the memory's", gone && again, format!("not read for the memory {gone}, read for the processor {again}"));
 }
 
 /// How long a frame takes: what motion has to get done between two refreshes of the screen.
@@ -2422,7 +2767,7 @@ fn next_desktop() -> Option<(usize, usize)> {
 }
 
 /// A window of another program is taken to the next desktop and back, the way the shortcut does it.
-fn desktops() {
+fn desktops(five: bool) {
     let (mut dummy, out) = helper("dummy-dialog");
     let win = || unsafe { FindWindowW(w!("HullTestWindow"), PCWSTR::null()).unwrap_or_default() };
     if !wait_until(10_000, || out.lock().unwrap().iter().any(|l| l == "ready") && !win().is_invalid()) {
@@ -2433,7 +2778,94 @@ fn desktops() {
         println!("one desktop: taking a window to another is not tried");
     }
     let _ = dummy.kill();
+    desktop_times(five);
     finish();
+}
+
+/// How long it takes from asking for a desktop until Windows says it is there (its slide goes on a little longer), for one step
+/// and for four, or for as many as there are.
+fn desktop_times(five: bool) {
+    let (had, home) = sys::desktops::read();
+    // Windows' own keys: a new one comes after the last and is gone to; closing the one shown goes back to its neighbour.
+    let windows = |vk: u16| {
+        press(0xA2, false, 0);
+        press(WIN, false, 0);
+        tap_unheard(vk);
+        press(WIN, true, 0);
+        press(0xA2, true, 0);
+    };
+    // How many are open meanwhile: only what surely came of it is closed again.
+    let mut now = had;
+    if five {
+        for n in had..5 {
+            windows(0x44);
+            if !wait_until(3000, || sys::desktops::read() == (n + 1, n)) {
+                break;
+            }
+            now = n + 1;
+            std::thread::sleep(Duration::from_millis(800));
+        }
+    }
+    let n = sys::desktops::read().0;
+    if n > 1 {
+        for steps in if n > 2 { vec![1, (n - 1).min(4)] } else { vec![1] } {
+            let mut times = Vec::new();
+            let mut lost = 0;
+            for round in 0..8 {
+                let want = if round % 2 == 0 { 0 } else { steps };
+                // The first only goes to where the others begin.
+                match time_to_desktop(want) {
+                    Some(ms) if round > 1 => times.push(ms),
+                    None => lost += 1,
+                    _ => {}
+                }
+            }
+            times.sort();
+            let middle = times.get(times.len() / 2).copied().unwrap_or_default();
+            check(&format!("{steps} step(s) between desktops, none lost or too many"), lost == 0, format!("{middle} ms in the middle of {times:?}, {lost} did not end where asked"));
+        }
+        if n < 5 {
+            println!("{n} desktops: four steps at once need five (--five opens them meanwhile)");
+        }
+    }
+    while now > had && sys::desktops::read().0 == now {
+        if time_to_desktop(now - 1).is_none() {
+            break;
+        }
+        windows(0x73);
+        if !wait_until(3000, || sys::desktops::read().0 == now - 1) {
+            break;
+        }
+        now -= 1;
+        std::thread::sleep(Duration::from_millis(800));
+    }
+    let _ = time_to_desktop(home);
+    if five {
+        let now = sys::desktops::read();
+        check("the desktops are as they were", now == (had, home), format!("{} desktops, on {}; before {had}, on {}", now.0, now.1 + 1, home + 1));
+    }
+}
+
+/// Switches to a desktop: how long until Windows says it is there (ms). None when it did not come, or did not stay.
+fn time_to_desktop(want: usize) -> Option<u128> {
+    let from = sys::desktops::read().1;
+    let t = Instant::now();
+    sys::desktops::switch(want as i32 - from as i32);
+    let mut ways = Vec::new();
+    let mut at = from;
+    while at != want && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(1));
+        let now = sys::desktops::read().1;
+        if now != at {
+            at = now;
+            ways.push(format!("{} after {}", at + 1, t.elapsed().as_millis()));
+        }
+    }
+    let took = t.elapsed().as_millis();
+    println!("desktop {} to {}: {} ms", from + 1, want + 1, if ways.is_empty() { "0".into() } else { ways.join(", ") });
+    // Windows' slide ends, and a step too many shows.
+    std::thread::sleep(Duration::from_millis(900));
+    (at == want && sys::desktops::read().1 == want).then_some(took)
 }
 
 fn desktop_checks(h: HWND, to: usize, at: usize) {
@@ -2493,6 +2925,166 @@ fn desktop_checks(h: HWND, to: usize, at: usize) {
     std::thread::sleep(Duration::from_millis(500));
     let _ = sys::desktops::carry(h, at);
     check("a window left hidden by a Hull that died is shown again", hidden && left && shown && arrives(at), format!("hidden {hidden}, left so {left}, shown {shown}"));
+}
+
+/// Hull's menu on the empty desktop, beside Windows' own: which of them a right click opens, and how soon it is there.
+fn desktop_menu() {
+    use sys::desk_click::{self, Icons};
+    /// Explorer's own menus, and whatever else it shows over its desktop now.
+    fn popups() -> Vec<isize> {
+        unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(h, &mut r);
+                if IsWindowVisible(h).as_bool() && r.right - r.left > 40 && r.bottom - r.top > 40 && util::window_pid(h) == util::window_pid(desk_click::window()) && !sys::tasks::is_cloaked(h) && util::class_name(h) != "tooltips_class32" {
+                    (*(l.0 as *mut Vec<isize>)).push(h.0 as isize);
+                }
+            }
+            windows::core::BOOL(1)
+        }
+        let mut v = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize));
+        }
+        v
+    }
+    /// A right click here: how long until Hull's menu, or a new window of Explorer's, is there (ms).
+    fn right_click(at: (i32, i32), before: &[isize]) -> (Option<u128>, Option<u128>) {
+        for off in [40, 3, 0] {
+            point(at.0 - off, at.1, Default::default());
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        point(at.0, at.1, MOUSEEVENTF_RIGHTDOWN);
+        std::thread::sleep(Duration::from_millis(60));
+        point(at.0, at.1, MOUSEEVENTF_RIGHTUP);
+        let t = Instant::now();
+        let (mut hull, mut explorer) = (None, None);
+        // Once one is there, the other has as long again to come too, which would be one too many.
+        let mut until = Duration::from_secs(3);
+        while t.elapsed() < until {
+            let ms = t.elapsed().as_millis();
+            if hull.is_none() && visible(w!("HullMenu")) {
+                hull = Some(ms);
+                until = t.elapsed() + Duration::from_millis(600);
+            }
+            if explorer.is_none() && popups().iter().any(|h| !before.contains(h)) {
+                explorer = Some(ms);
+                until = t.elapsed() + Duration::from_millis(600);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (hull, explorer)
+    }
+    fn away(before: &[isize]) -> bool {
+        (0..4).any(|_| {
+            tap_unheard(0x1B);
+            wait_until(700, || !visible(w!("HullMenu")) && popups().iter().all(|h| before.contains(h)))
+        })
+    }
+    let middle = |mut v: Vec<u128>| {
+        v.sort();
+        v.get(v.len() / 2).copied()
+    };
+    sys::keys::accept_test_input(true);
+    let driver = std::thread::spawn(move || {
+        if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) {
+            check("setup", false, "Hull did not start");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        let gone = sys::tasks::minimize_all();
+        std::thread::sleep(Duration::from_millis(1200));
+        util::with_mta(|| {
+            let icons = Icons::find();
+            let places = icons.as_ref().and_then(Icons::places);
+            let s = ui::gdi::screen();
+            let (cx, cy) = ((s.left + s.right) / 2, (s.top + s.bottom) / 2);
+            // The free place that is nearest to the middle of the screen, with room around it.
+            let clear = |x: i32, y: i32| places.as_ref().is_some_and(|p| [(-45, 0), (45, 0), (0, 45), (0, -45), (0, 0)].iter().all(|o| desk_click::is_desktop((x + o.0, y + o.1)) && desk_click::clear(p, (x + o.0, y + o.1))));
+            let mut spots: Vec<(i32, i32)> = (s.top + 50..s.bottom - 50).step_by(30).flat_map(|y| (s.left + 50..s.right - 50).step_by(30).map(move |x| (x, y))).collect();
+            spots.sort_by_key(|p| (p.0 - cx).abs() + (p.1 - cy).abs());
+            let Some(at) = spots.into_iter().find(|p| clear(p.0, p.1)) else {
+                check("setup", false, "no empty part of the desktop is free, or Explorer does not say where its icons are");
+                return;
+            };
+            let before = popups();
+            let _ = ask(|| ui::desk_menu::listen(true));
+            std::thread::sleep(Duration::from_millis(300));
+
+            let mut hulls = Vec::new();
+            let mut wrong = 0;
+            for _ in 0..5 {
+                match right_click(at, &before) {
+                    (Some(ms), None) => hulls.push(ms),
+                    _ => wrong += 1,
+                }
+                away(&before);
+            }
+            check("a right click on the empty desktop opens Hull's menu, and only that", wrong == 0, format!("{wrong} of 5 did not"));
+
+            let (hull, _) = right_click(at, &before);
+            // Up goes to the last row.
+            tap_unheard(0x26);
+            std::thread::sleep(Duration::from_millis(100));
+            tap_unheard(0x0D);
+            let more = wait_until(3000, || popups().iter().any(|h| !before.contains(h)));
+            std::thread::sleep(Duration::from_millis(700));
+            let hull_gone = !visible(w!("HullMenu"));
+            check("\"Show more options\" opens Windows' menu", hull.is_some() && more && hull_gone, format!("Hull's menu {}, Windows' {more}, Hull's went {hull_gone}", hull.is_some()));
+            let closed = away(&before);
+
+            press(0xA0, false, 0);
+            let (hull, explorer) = right_click(at, &before);
+            press(0xA0, true, 0);
+            check("with Shift it is Windows' at once", closed && hull.is_none() && explorer.is_some(), format!("Hull's {hull:?}, Windows' {explorer:?} (ms)"));
+            away(&before);
+
+            let icon = places.iter().flatten().map(|r| ((r.left + r.right) / 2, r.top + (r.bottom - r.top) / 3)).find(|p| desk_click::is_desktop(*p) && icons.as_ref().and_then(|i| i.at(*p)) == Some(true));
+            if let Some(at) = icon {
+                let r: Vec<_> = (0..3)
+                    .map(|_| {
+                        let r = right_click(at, &before);
+                        away(&before);
+                        r
+                    })
+                    .collect();
+                check("a right click on a file or folder opens Windows' menu", r.iter().all(|r| r.0.is_none() && r.1.is_some()), format!("Hull's and Windows', in ms: {r:?}"));
+            } else {
+                println!("no icon is free on the desktop, or Windows hides them: a right click on one is not tried");
+            }
+
+            let _ = ask(|| ui::desk_menu::listen(false));
+            let mut windows = Vec::new();
+            for _ in 0..5 {
+                if let (None, Some(ms)) = right_click(at, &before) {
+                    windows.push(ms);
+                }
+                away(&before);
+            }
+            check("switched off, the desktop is Windows' again", !desk_click::running() && windows.len() == 5, format!("hook gone {}, Windows' menu {} times of 5", !desk_click::running(), windows.len()));
+            let (h, w) = (middle(hulls.clone()), middle(windows.clone()));
+            check("Hull's menu is there sooner than Windows'", h.zip(w).is_some_and(|(h, w)| h < w), format!("ms after the button came up, in the middle: Hull's {h:?} of {hulls:?}, Windows' {w:?} of {windows:?}"));
+        });
+        for h in gone.iter().rev() {
+            unsafe {
+                let _ = ShowWindowAsync(*h, SW_RESTORE);
+            }
+        }
+        point(saved.x, saved.y, Default::default());
+        std::thread::sleep(Duration::from_millis(500));
+        unsafe {
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(100), ..Default::default() });
+    let _ = driver.join();
+    sys::keys::accept_test_input(false);
+    finish();
 }
 
 /// Swipes of three and four fingers, from the moment Hull has understood them (there is no sending a trackpad's reports), and
@@ -2563,7 +3155,16 @@ fn swipes() {
         if n > 1 {
             // To the left is the desktop on the right; from the last one, the other way about.
             let (go, home, want) = if at + 1 < n { (Dir::Left, Dir::Right, at + 1) } else { (Dir::Right, Dir::Left, at - 1) };
+            let t = Instant::now();
             hear(Heard::Swipe(4, go));
+            let lit = || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                ui::ui_call(move || _ = tx.send(ui::with_app(|a| ui::topbar::desk_lit(a).0)));
+                rx.recv_timeout(Duration::from_millis(500)).ok().flatten() == Some(want)
+            };
+            let shown = wait_until(1000, lit);
+            let ms = t.elapsed().as_millis();
+            check("the bar shows the new desktop at once", shown && ms < 150, format!("after {ms} ms"));
             let went = wait_until(2500, || sys::desktops::read().1 == want);
             std::thread::sleep(Duration::from_millis(800));
             hear(Heard::Swipe(4, home));
@@ -2989,6 +3590,257 @@ fn picker() {
     finish();
 }
 
+/// A program with a small window over each lower corner of the screen, above all others, as Explorer has at times.
+fn corners() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let s = ui::gdi::screen();
+    for x in [s.left, s.right - 60] {
+        make_window(w!("HullTestCorner"), w!(""), Some(plain_proc), WS_POPUP | WS_VISIBLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, (x, s.bottom - 60, 60, 60));
+    }
+    println!("ready");
+    let _ = std::io::stdout().flush();
+    pump_for(60_000);
+}
+
+/// The dock, hidden until its edge is touched: touched in the corners, beside them and in the middle.
+fn edges() {
+    let (mut dummy_proc, dummy_out) = helper("dummy");
+    let driver = std::thread::spawn(move || {
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        edges_checks(&dummy_out);
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(90), ..Default::default() });
+    let _ = driver.join();
+    let _ = dummy_proc.kill();
+    finish();
+}
+
+fn edges_checks(dummy_out: &Arc<Mutex<Vec<String>>>) {
+    use ui::config::Config;
+    let ready = |l: &Arc<Mutex<Vec<String>>>| wait_until(10_000, || l.lock().unwrap().iter().any(|l| l == "ready"));
+    if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) || !ready(dummy_out) {
+        check("setup", false, "Hull or the test window did not start");
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let s = ask(ui::gdi::screen).unwrap_or_default();
+    let mut c = Config { dock_auto_hide: true, dock_hide_delay: 0, dock_reserve: false, bar_auto_hide: false, bar_reserve: false, ..Default::default() };
+    (c.dock_far_left, c.dock_far_right) = (vec!["bell".into()], vec!["clock".into()]);
+    ask(move || ui::config::preview(&c));
+    let out = || ask(|| ui::with_app(|a| a.dock_reveal.t.target() > 0.5 && a.dock_reveal.t.done())).flatten() == Some(true);
+    let away = || {
+        point((s.left + s.right) / 2, (s.top + s.bottom) / 2, Default::default());
+        wait_until(3000, || ask(|| ui::with_app(|a| a.dock_reveal.t.target() < 0.5 && a.dock_reveal.t.done())).flatten() == Some(true))
+    };
+    let bottom = s.bottom - 1;
+    let along = [("the left corner", s.left), ("beside it", s.left + 30), ("the middle", (s.left + s.right) / 2), ("beside the right corner", s.right - 31), ("the right corner", s.right - 1)];
+    let class_at = |x: i32, y: i32| util::class_name(unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) });
+    let touch = |when: &str| {
+        for (name, x) in along {
+            let hid = away();
+            let there = class_at(x, bottom);
+            let t = Instant::now();
+            point(x, bottom, Default::default());
+            let came = wait_until(2500, out);
+            check(&format!("{when}: touched in {name}, the dock comes out"), hid && came, format!("hidden before {hid}, out {came} after {} ms; there: {there}", t.elapsed().as_millis()));
+        }
+    };
+    std::thread::sleep(Duration::from_millis(1000));
+    touch("nothing in the way");
+
+    // With the pointer pushed into the corner, the item there is what it points at.
+    away();
+    point(s.left + 40, bottom, Default::default());
+    wait_until(2500, out);
+    std::thread::sleep(Duration::from_millis(300));
+    let bell = ask(|| ui::taskbar::item_rect("bell", &ui::gdi::screen()).map(|r| r.1)).flatten().unwrap_or_default();
+    let x = (bell.left + bell.right) / 2;
+    point(x, bottom, Default::default());
+    std::thread::sleep(Duration::from_millis(200));
+    let there = class_at(x, bottom);
+    point(x, bottom, MOUSEEVENTF_LEFTDOWN);
+    std::thread::sleep(Duration::from_millis(40));
+    point(x, bottom, MOUSEEVENTF_LEFTUP);
+    let opened = wait_until(1500, || visible(w!("HullNotifPanel")));
+    check("out, it is clicked on the last row of the screen", opened, format!("the bell at {}, notifications opened {opened}; there: {there}", fmt(bell)));
+    ask(|| ui::notif::close(false));
+    wait_until(1500, || !visible(w!("HullNotifPanel")));
+
+    let (mut covers, covers_out) = helper("corners");
+    let there = ready(&covers_out);
+    std::thread::sleep(Duration::from_millis(1500));
+    check("setup: another program's windows in the corners", there, class_at(s.left + 20, s.bottom - 30));
+    touch("another program's window there");
+    let _ = covers.kill();
+
+    // Under what covers the screen it stays away.
+    away();
+    let dummy = unsafe { FindWindowW(w!("HullTestWindow"), PCWSTR::null()).unwrap_or_default() };
+    let front = focus(dummy);
+    unsafe {
+        SetWindowLongW(dummy, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as i32);
+        let _ = SetWindowPos(dummy, None, s.left, s.top, s.right - s.left, s.bottom - s.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    let covered = wait_until(3000, || !visible(w!("HullTaskbar")));
+    point(s.left, bottom, Default::default());
+    std::thread::sleep(Duration::from_millis(2500));
+    let there = class_at(s.left, bottom);
+    check("under a full-screen window it stays away", front && covered && !visible(w!("HullTaskbar")) && there == "HullTestWindow", format!("in front {front}, hidden {covered}; there: {there}"));
+}
+
+/// The dock and the bar that hide only while a window is in their way, with a real window moved about.
+fn in_the_way() {
+    let (mut dummy_proc, dummy_out) = helper("dummy");
+    let driver = std::thread::spawn(move || {
+        let mut saved = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut saved);
+        }
+        in_the_way_checks(&dummy_out, &mut dummy_proc);
+        let _ = dummy_proc.kill();
+        unsafe {
+            let _ = SetCursorPos(saved.x, saved.y);
+            let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    });
+    ui::run(ui::Options { no_startup: true, quit_after: Some(90), ..Default::default() });
+    let _ = driver.join();
+    finish();
+}
+
+fn in_the_way_checks(dummy_out: &Arc<Mutex<Vec<String>>>, dummy_proc: &mut std::process::Child) {
+    use ui::config::{Config, Edge};
+    if !wait_until(10_000, || !ours(w!("HullTaskbar")).is_invalid()) || !wait_until(10_000, || dummy_out.lock().unwrap().iter().any(|l| l == "ready")) {
+        check("setup", false, "Hull or the test window did not start");
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let s = ask(ui::gdi::screen).unwrap_or_default();
+    let dummy = unsafe { FindWindowW(w!("HullTestWindow"), PCWSTR::null()).unwrap_or_default() };
+    let (cx, cy) = ((s.left + s.right) / 2, (s.top + s.bottom) / 2);
+    // Whether the dock and the bar are out, once they stand still.
+    let out = || {
+        ask(|| {
+            ui::with_app(|a| {
+                let of = |r: &ui::autohide::Reveal| r.t.done().then_some(r.t.target() > 0.5);
+                of(&a.dock_reveal).zip(of(&a.bar_reveal))
+            })
+        })
+        .flatten()
+        .flatten()
+    };
+    let expect = |name: &str, want: (bool, bool)| {
+        let t = Instant::now();
+        let first = wait_until(2500, || out() == Some(want));
+        let took = t.elapsed().as_millis();
+        // And it stays so.
+        std::thread::sleep(Duration::from_millis(1300));
+        let there = ask(|| ui::with_app(|a| a.taskbar.tasks.iter().map(|t| format!("{} {}", util::class_name(t.hwnd), fmt(ui::gdi::window_rect(t.hwnd)))).collect::<Vec<_>>())).flatten().unwrap_or_default();
+        check(name, first && out() == Some(want), format!("dock and bar out: {:?}, wanted {want:?}, after {took} ms; windows: {there:?}", out()));
+    };
+    let to = |x: i32, y: i32, w: i32, h: i32| unsafe {
+        let _ = SetWindowPos(dummy, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    let middle = || to(cx - 200, cy - 120, 400, 240);
+    let show = |how: SHOW_WINDOW_CMD| unsafe {
+        let _ = ShowWindowAsync(dummy, how);
+    };
+    let set = |dock: bool, edge: Edge| {
+        ask(move || {
+            let mut c = Config { dock_auto_hide: true, bar_auto_hide: true, dock_hide_for_windows: dock, bar_hide_for_windows: true, dock_hide_delay: 0, bar_hide_delay: 0, ..Default::default() };
+            c.set_edge(true, edge);
+            ui::config::preview(&c);
+        });
+        std::thread::sleep(Duration::from_millis(800));
+    };
+
+    // What else is open is minimized meanwhile: it could be in the way too.
+    let others: Vec<(isize, WINDOWPLACEMENT)> = ask(|| ui::with_app(|a| a.taskbar.tasks.iter().map(|t| t.hwnd.0 as isize).collect::<Vec<_>>()))
+        .flatten()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|h| *h != dummy.0 as isize && !unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool())
+        .filter_map(|h| {
+            let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            unsafe { GetWindowPlacement(HWND(h as *mut _), &mut p) }.ok().map(|_| (h, p))
+        })
+        .collect();
+    for (h, _) in &others {
+        unsafe {
+            let _ = ShowWindowAsync(HWND(*h as *mut _), SW_SHOWMINNOACTIVE);
+        }
+    }
+
+    point(cx, cy, Default::default());
+    middle();
+    focus(dummy);
+    set(true, Edge::Bottom);
+    expect("nothing in the way: both are out", (true, true));
+    check("and the pointer is not looked at meanwhile", ask(ui::autohide::polling) == Some(false), "");
+    to(cx - 200, s.bottom - 200, 400, 200);
+    expect("a window moved over the dock: only the dock hides", (false, true));
+    point(cx, s.bottom - 1, Default::default());
+    expect("its edge is touched: it is out over the window", (true, true));
+    point(cx, cy, Default::default());
+    expect("the pointer leaves it: hidden again", (false, true));
+    middle();
+    expect("the window moved off: it is back", (true, true));
+    to(cx - 200, s.top, 400, 240);
+    expect("a window moved over the bar: only the bar hides", (true, false));
+    middle();
+    show(SW_MAXIMIZE);
+    expect("maximized: both hide", (false, false));
+    show(SW_MINIMIZE);
+    expect("minimized: both are back", (true, true));
+    show(SW_RESTORE);
+    expect("restored to all of the screen: both hide", (false, false));
+    show(SW_RESTORE);
+    expect("its own size again: both are back", (true, true));
+
+    // As a video in a browser.
+    let wear = |style: WINDOW_STYLE, r: RECT| unsafe {
+        SetWindowLongW(dummy, GWL_STYLE, (style | WS_VISIBLE).0 as i32);
+        let _ = SetWindowPos(dummy, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    };
+    let shown = || visible(w!("HullTaskbar")) || visible(w!("HullTopbar"));
+    wear(WS_POPUP, s);
+    let gone = wait_until(3000, || !shown());
+    wear(WS_OVERLAPPEDWINDOW, RECT { left: cx - 200, top: cy - 120, right: cx + 200, bottom: cy + 120 });
+    let back = wait_until(3000, || visible(w!("HullTaskbar")) && visible(w!("HullTopbar")));
+    check("full screen: nothing of them shows, and they show after it", gone && back, format!("gone {gone}, back {back}"));
+    expect("after full screen: both are out", (true, true));
+
+    set(true, Edge::Left);
+    expect("the dock on the left edge: out", (true, true));
+    to(s.left, cy - 120, 400, 240);
+    expect("a window moved there: it hides", (false, true));
+    middle();
+    expect("and is back after it", (true, true));
+
+    set(false, Edge::Bottom);
+    expect("switched off: the dock hides with nothing in its way", (false, true));
+    set(true, Edge::Bottom);
+    expect("switched on again: it is out", (true, true));
+    to(cx - 200, s.bottom - 200, 400, 200);
+    expect("a window over it once more", (false, true));
+    let _ = dummy_proc.kill();
+    expect("the window closed: it is back", (true, true));
+    for (h, p) in &others {
+        unsafe {
+            let _ = SetWindowPlacement(HWND(*h as *mut _), p);
+        }
+    }
+}
+
 /// Things dragged onto the shelf and out of it, with the real mouse. The dock is on the left edge, clear of a Hull that is
 /// running.
 fn shelf() {
@@ -3104,6 +3956,133 @@ fn shelf() {
     finish();
 }
 
+/// The processor above the memory, in two rows on the dock: a click on either opens its own.
+fn presses_in_two_rows() {
+    let Some(own) = ask(|| (*ui::config::get()).clone()) else { return };
+    let mut c = ui::config::Config { dock_two_rows: true, dock_size: "medium".into(), dock_auto_hide: false, dock_reserve: false, bar_reserve: false, ..own.clone() };
+    c.set_edge(true, ui::config::Edge::Bottom);
+    for z in [&mut c.left, &mut c.center, &mut c.right, &mut c.dock_left, &mut c.dock_far_left, &mut c.dock_far_right] {
+        z.retain(|i| i != "cpu" && i != "memory");
+    }
+    c.dock_right = vec!["cpu".into(), "memory".into()];
+    ask(move || ui::config::preview(&c));
+    std::thread::sleep(Duration::from_millis(900));
+    let of = |name: &'static str| ask(move || ui::taskbar::item_rect(name, &ui::gdi::screen()).map(|r| r.1)).flatten().unwrap_or_default();
+    let (cpu, memory) = (of("cpu"), of("memory"));
+    let opened = ["cpu", "memory"].map(|name| {
+        let r = of(name);
+        let at = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        point(at.0, at.1, MOUSEEVENTF_LEFTDOWN);
+        std::thread::sleep(Duration::from_millis(40));
+        point(at.0, at.1, MOUSEEVENTF_LEFTUP);
+        let open = wait_until(1500, || ask(|| ui::with_app(|a| a.quick.alone.filter(|_| a.quick.pres.open))).flatten().flatten() == Some(name));
+        ask(|| ui::quick::close(true));
+        std::thread::sleep(Duration::from_millis(500));
+        open
+    });
+    let over = cpu.bottom > cpu.top && cpu.bottom <= memory.top && cpu.left == memory.left;
+    check("in two rows, the processor is above the memory and each opens its own", over && opened == [true, true], format!("{} above {}; opened {opened:?}", fmt(cpu), fmt(memory)));
+    ask(move || ui::config::preview(&own));
+    std::thread::sleep(Duration::from_millis(900));
+}
+
+/// The outermost pixels of the screen: they press what is on the dock in line with them, on each edge and in both shapes, and
+/// between two islands they are the window's below. The test window goes from edge to edge for it, and the dock with it.
+fn presses_at_the_edge(dummy: HWND) {
+    use ui::config::{Config, Edge};
+    let Some(own) = ask(|| (*ui::config::get()).clone()) else { return };
+    let s = ask(ui::gdi::screen).unwrap_or_default();
+    let me = ui::pins::own_exe();
+    let iconic = || unsafe { IsIconic(dummy).as_bool() };
+    let class_at = |at: (i32, i32)| util::class_name(unsafe { GetAncestor(WindowFromPoint(POINT { x: at.0, y: at.1 }), GA_ROOT) });
+    let press = |at: (i32, i32), down: MOUSE_EVENT_FLAGS, up: MOUSE_EVENT_FLAGS| {
+        point(at.0, at.1, Default::default());
+        std::thread::sleep(Duration::from_millis(60));
+        point(at.0, at.1, down);
+        std::thread::sleep(Duration::from_millis(40));
+        point(at.0, at.1, up);
+    };
+    let (mut clicks, mut menus, mut starts, mut gaps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for style in ["islands", "bar"] {
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            let what = format!("{style}, {}", edge.name());
+            let mut c = Config { dock_style: style.into(), dock_auto_hide: false, dock_reserve: false, bar_auto_hide: false, bar_reserve: false, dock_apps: true, dock_align: "center".into(), ..own.clone() };
+            (c.dock_far_left, c.dock_pinned) = (vec!["bell".into()], Vec::new());
+            if c.start_button == "none" {
+                c.start_button = "windows".into();
+            }
+            c.set_edge(true, edge);
+            ask(move || ui::config::preview(&c));
+            // Off the dock, so that a new place is entered.
+            point((s.left + s.right) / 2, (s.top + s.bottom) / 2, Default::default());
+            std::thread::sleep(Duration::from_millis(900));
+            // In line with a point of the dock, on the last pixel.
+            let out = |at: (i32, i32)| match edge {
+                Edge::Bottom => (at.0, s.bottom - 1),
+                Edge::Top => (at.0, s.top),
+                Edge::Left => (s.left, at.1),
+                Edge::Right => (s.right - 1, at.1),
+            };
+            let item = |name: &'static str| ask(move || ui::taskbar::item_rect(name, &ui::gdi::screen()).map(|r| r.1)).flatten();
+            let exe = me.clone();
+            let (Some(tile), Some(start), Some(bell)) = (ask(move || ui::taskbar::tile_of(&exe)).flatten(), item("start"), item("bell")) else {
+                clicks.push(format!("{what}: not on the dock"));
+                continue;
+            };
+            focus(dummy);
+            std::thread::sleep(Duration::from_millis(300));
+            press(out(tile), MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            let away = wait_until(1200, iconic);
+            std::thread::sleep(Duration::from_millis(400));
+            press(out(tile), MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            let back = wait_until(1200, || !iconic() && fg() == dummy);
+            if !away || !back {
+                clicks.push(format!("{what}: minimized {away}, back {back}; there: {}", class_at(out(tile))));
+            }
+            press(out(tile), MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+            if !wait_until(1200, || visible(w!("HullMenu"))) {
+                menus.push(what.clone());
+            }
+            ask(ui::menu::close);
+            wait_until(1000, || !visible(w!("HullMenu")));
+            let middle = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            press(out(middle(start)), MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            let opened = || ask(|| ui::with_app(|a| a.launcher.open)).flatten() == Some(true);
+            if !wait_until(1200, opened) {
+                starts.push(what.clone());
+            }
+            ask(ui::launcher::close);
+            wait_until(1000, || !opened());
+            // Halfway between the far island and the apps', with the test window under it.
+            if style == "islands" {
+                let gap = out(if edge.vertical() { (0, (bell.bottom + start.top) / 2) } else { ((bell.right + start.left) / 2, 0) });
+                unsafe {
+                    let _ = SetWindowPos(dummy, None, gap.0 - 250, gap.1 - 200, 500, 400, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                focus(dummy);
+                std::thread::sleep(Duration::from_millis(200));
+                let (between, on) = (class_at(gap), class_at(out(middle(bell))));
+                if between != "HullTestWindow" || on != "HullTaskbar" {
+                    gaps.push(format!("{what}: {between} between them, {on} at the island"));
+                }
+                unsafe {
+                    let _ = SetWindowPos(dummy, None, 300, 200, 900, 640, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+    for (name, wrong) in [
+        ("a click on the outermost pixels presses the tile there, on every edge and in both shapes", clicks),
+        ("a right click there opens its menu", menus),
+        ("the start button is pressed there too", starts),
+        ("between two islands the window below gets the click", gaps),
+    ] {
+        check(name, wrong.is_empty(), wrong.join("; "));
+    }
+    ask(move || ui::config::preview(&own));
+    std::thread::sleep(Duration::from_millis(900));
+}
+
 fn dock() {
     let (mut dummy_proc, dummy_out) = helper("dummy");
     let driver = std::thread::spawn(move || {
@@ -3141,7 +4120,7 @@ fn dock() {
         let me = ui::pins::own_exe();
 
         // One window: away, and back.
-        focus(dummy);
+        let _ = focus(dummy) || click_to_front(dummy);
         std::thread::sleep(Duration::from_millis(400));
         match tile(&me) {
             Some(at) => {
@@ -3158,6 +4137,9 @@ fn dock() {
             }
             None => _ = check("a click on an open app's tile", false, "no tile for the test window"),
         }
+
+        presses_at_the_edge(dummy);
+        presses_in_two_rows();
 
         // A second window of the app, in front of the first.
         sys::tasks::activate(dummy);
@@ -3219,6 +4201,38 @@ fn dock() {
             std::thread::sleep(Duration::from_millis(500));
             check("with two windows, a click minimizes the one in front", one, format!("{one}, the other is left {}; in front before: {before}", !iconic(dummy)));
         }
+        // A tile for every window: each is its own window's.
+        let own = ask(|| (*ui::config::get()).clone()).unwrap_or_default();
+        ask(|| {
+            let c = ui::config::Config { dock_separate_windows: true, dock_hide_minimized: false, ..(*ui::config::get()).clone() };
+            ui::config::preview(&c);
+        });
+        point(700, 100, Default::default());
+        std::thread::sleep(Duration::from_millis(900));
+        let of = |h: HWND| {
+            let h = h.0 as isize;
+            ask(move || ui::taskbar::tile_of_window(h)).flatten()
+        };
+        match (of(dummy), of(second)) {
+            (Some(a), Some(b)) => {
+                for h in [dummy, second] {
+                    focus(h);
+                }
+                std::thread::sleep(Duration::from_millis(400));
+                click(b);
+                let away = wait_until(1500, || iconic(second)) && !iconic(dummy);
+                std::thread::sleep(Duration::from_millis(500));
+                click(b);
+                let back = wait_until(1500, || !iconic(second) && fg() == second);
+                std::thread::sleep(Duration::from_millis(500));
+                click(a);
+                let other = wait_until(1500, || fg() == dummy) && !iconic(second);
+                check("with a tile for every window, a click is for its own window", a != b && away && back && other, format!("two tiles {}, minimized {away}, back {back}, the other to the front {other}", a != b));
+            }
+            _ => _ = check("with a tile for every window, a click is for its own window", false, "no tile for a test window"),
+        }
+        ask(move || ui::config::preview(&own));
+        std::thread::sleep(Duration::from_millis(600));
         let _ = second_proc.kill();
 
         // Started from the dock and from search.
@@ -3257,7 +4271,8 @@ fn dock() {
             let _ = PostMessageW(Some(ours(w!("HullTaskbar"))), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     });
-    ui::run(ui::Options { no_startup: true, quit_after: Some(120), use_config: true, ..Default::default() });
+    // Explorer's taskbar would lie over the dock at the bottom.
+    ui::run(ui::Options { no_startup: true, hide_taskbar: true, quit_after: Some(180), use_config: true, ..Default::default() });
     let _ = driver.join();
     let _ = dummy_proc.kill();
     finish();

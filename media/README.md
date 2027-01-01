@@ -21,3 +21,6 @@ python media/film.py still shots 98 148 178   # into media/out/stills
 ```
 
 The app windows in `apps/` are pictures from the repositories of Still, Reel and Leaf.
+
+The pictures in the README now come from a later film, made the same way with newer scenes over other photos. The loop is
+still this one.

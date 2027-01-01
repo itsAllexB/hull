@@ -15,7 +15,7 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, OleFlushClipboard, OleGetClipboard, OleSetClipboard, ReleaseStgMedium};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT, DragQueryFileW, HDROP, ILFree, SHCreateDataObject, SHCreateShellItemArrayFromIDLists,
+    BHID_DataObject, CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT, CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, HDROP, ILFree, SHCreateDataObject, SHCreateShellItemArrayFromIDLists,
     SHDoDragDrop, SHParseDisplayName,
 };
 use windows::core::{HSTRING, PCWSTR};
@@ -61,6 +61,11 @@ pub fn can_take(d: &IDataObject) -> bool {
 /// A picture and nothing else (text and tables come with a picture of themselves).
 fn only_picture(d: &IDataObject) -> bool {
     has(d, &format(CF_DIB.0, -1, MEM)) && !has(d, &format(CF_UNICODETEXT.0, -1, MEM))
+}
+
+/// Whether its files were cut, to be moved where they are pasted.
+pub fn is_cut(d: &IDataObject) -> bool {
+    memory(d, named(CFSTR_PREFERREDDROPEFFECT)).and_then(|b| b.first().copied()).is_some_and(|b| b as u32 & (DROPEFFECT_MOVE.0 | DROPEFFECT_COPY.0) == DROPEFFECT_MOVE.0)
 }
 
 /// The paths of the files in it.

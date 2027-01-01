@@ -146,8 +146,8 @@ pub enum Hit {
 }
 
 /// The control centre's controls that can sit on the bar (or the dock), and their icons.
-pub const BAR_CONTROLS: [&str; 18] = [
-    "wifi", "bluetooth", "airplane", "dnd", "dark", "nightlight", "volume", "brightness", "mic", "mixer", "project", "cast", "keyboard", "hotspot", "screenshot", "record", "color-picker", "lock",
+pub const BAR_CONTROLS: [&str; 19] = [
+    "wifi", "bluetooth", "airplane", "dnd", "dark", "nightlight", "volume", "brightness", "mic", "mixer", "project", "cast", "keyboard", "hotspot", "screenshot", "record", "color-picker", "lock", "battery",
 ];
 
 fn ctl_id(name: &str) -> Option<&'static str> {
@@ -197,6 +197,15 @@ pub fn item_of(hit: Hit) -> Option<&'static str> {
     })
 }
 
+/// The start button's icon, by what it shows (`start_button`). Hull's logo is no icon: where it can be drawn, it is.
+pub fn start_icon(kind: &str) -> &'static str {
+    match kind {
+        "search" => icon::SEARCH,
+        "image" => icon::PERSON,
+        _ => icon::WINDOWS,
+    }
+}
+
 /// An item's icon, for what is dragged.
 pub fn icon_of(item: &str) -> &'static str {
     match item {
@@ -204,7 +213,7 @@ pub fn icon_of(item: &str) -> &'static str {
         "app" => icon::WINDOW,
         "island" | "clock" => icon::CLOCK,
         "search" => icon::SEARCH,
-        "start" => icon::WINDOWS,
+        "start" => start_icon(&config::get().start_button),
         "apps" => icon::GRID,
         "media" => icon::PLAY,
         "tray" => icon::CHEVRON_UP,
@@ -448,10 +457,11 @@ pub fn start(hwnd: HWND) {
 pub fn place(hwnd: HWND, shell: bool, first: bool) {
     let cfg = config::get();
     let edge = cfg.bar_edge;
-    let t = gdi::px(hwnd, thickness() as i32);
     let main = with_app(|a| a.topbar.hwnd == hwnd).unwrap_or(true);
     let s = if main { gdi::screen() } else { with_app(|a| a.topbar.view(hwnd).map(|v| v.monitor)).flatten().unwrap_or_else(gdi::screen) };
-    let s = super::beside_other(s, false, hwnd);
+    // By its screen's scaling: a new one is not there yet.
+    let t = gdi::px_on(&s, thickness() as i32);
+    let s = super::beside_other(s, false);
     let strip = sys::appbar::strip(s, edge, t);
     let rc = if shell {
         strip
@@ -474,7 +484,7 @@ pub fn place(hwnd: HWND, shell: bool, first: bool) {
 /// The main bar is there at once, drawn, before Explorer is asked for its strip: that can take Explorer seconds.
 pub fn first_look(hwnd: HWND) {
     refresh();
-    let strip = sys::appbar::strip(super::beside_other(gdi::screen(), false, hwnd), config::get().bar_edge, gdi::px(hwnd, thickness() as i32));
+    let strip = sys::appbar::strip(super::beside_other(gdi::screen(), false), config::get().bar_edge, gdi::px(hwnd, thickness() as i32));
     if !put(hwnd, strip, false) {
         with_app(render);
         draw::show(hwnd, true, false);
@@ -484,23 +494,24 @@ pub fn first_look(hwnd: HWND) {
 /// Moves a bar to its strip. Whether a full-screen app covers it.
 fn put(hwnd: HWND, rc: RECT, work_area: bool) -> bool {
     let edge = config::get().bar_edge;
-    let t = gdi::px(hwnd, thickness() as i32);
+    let t = if edge.vertical() { rc.right - rc.left } else { rc.bottom - rc.top };
     // Hidden, it stays past its edge, and is drawn again: nothing else would take it off the screen (a bar with nothing on it
     // has no edge to touch).
-    let ((x, y), covered) = with_app(|a| {
-        let covered = a.topbar.view(hwnd).is_some_and(|v| {
+    let (to, covered) = with_app(|a| {
+        let main = a.topbar.hwnd == hwnd;
+        let (covered, s) = a.topbar.view(hwnd).map_or((false, gdi::screen()), |v| {
             v.rest = rc;
-            v.hidden_for_fullscreen
+            (v.hidden_for_fullscreen, if main { gdi::screen() } else { v.monitor })
         });
         a.topbar.away = None;
-        (a.bar_reveal.spot(rc, edge, t + gdi::px(hwnd, 4)), covered)
+        (super::screens::put_at(rc, a.bar_reveal.spot(rc, edge, t + gdi::px(hwnd, 4)), s), covered)
     })
-    .unwrap_or(((rc.left, rc.top), false));
+    .unwrap_or((rc, false));
     if work_area {
         super::shell_work_area();
     }
     unsafe {
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOACTIVATE);
     }
     covered
 }
@@ -508,6 +519,11 @@ fn put(hwnd: HWND, rc: RECT, work_area: bool) -> bool {
 /// The main screen's bar's strip while it shows, in pixels.
 pub fn rest(a: &App) -> RECT {
     a.topbar.views[0].rest
+}
+
+/// The strip of the bar on `screen`, or the main screen's where that one has none.
+pub fn rest_on(a: &App, screen: &RECT) -> RECT {
+    a.topbar.views.iter().find(|v| super::taskbar::same(&v.monitor, screen)).unwrap_or(&a.topbar.views[0]).rest
 }
 
 /// The inner side of what a bar draws, in pixels: (edge, line, screen). See `screens::Anchor`.
@@ -554,6 +570,8 @@ pub fn refresh() {
         with_app(|a| a.topbar.desks_read = Some(std::time::Instant::now()));
         sys::desktops::read()
     });
+    // On the way to another one, that one: not each that is passed.
+    let desks = (desks.0, sys::desktops::heading().unwrap_or(desks.1));
     let fg = sys::tasks::front();
     let title = if super::film::on() || sys::tasks::is_task(fg) && util::window_pid(fg) != std::process::id() { app_name(fg) } else { String::new() };
     with_app(|a| {
@@ -561,12 +579,18 @@ pub fn refresh() {
         if t.desks != desks || t.title != title {
             if t.desks.1 != desks.1 {
                 t.desk_x.to(desks.1 as f32, 260, Curve::InOut);
+                gdi::invalidate(a.taskbar.hwnd);
             }
             t.desks = desks;
             t.title = title;
             gdi::invalidate(t.hwnd);
         }
     });
+}
+
+/// The desktop that is lit, and whether its light is still on its way.
+pub fn desk_lit(a: &App) -> (usize, bool) {
+    (a.topbar.desks.1, !a.topbar.desk_x.done())
 }
 
 /// Windows' list of desktops changed.
@@ -709,8 +733,8 @@ pub struct Ctx {
     bright: Option<u8>,
     /// The shelf, when it is an item here.
     shelf: Option<super::shelf::Tile>,
-    /// The start button, when it is an item here: what it shows (`start_button`), and the user's picture.
-    start: Option<(String, Option<std::sync::Arc<sys::image::Image>>)>,
+    /// The user's picture for the start button, when that is what it shows.
+    start_image: Option<std::sync::Arc<sys::image::Image>>,
     /// The apps, when they are an item here.
     apps: Option<super::taskbar::Smalls>,
 }
@@ -758,6 +782,17 @@ impl Ctx {
         if self.on_dock { self.half * 2.0 } else { 30.0 }
     }
 
+    /// Whether what can stand above each other here does. Two rows need 18 each: the bar has no room for them, nor has a dock
+    /// with small tiles.
+    fn two_rows(&self) -> bool {
+        self.on_dock && self.cfg.dock_two_rows && self.half >= 18.0
+    }
+
+    /// How the tray's icons are laid out.
+    fn grid(&self) -> Grid {
+        Grid::of(self.on_bar.len(), self.two_rows().then_some(self.half))
+    }
+
     /// How round what is lit on the dock is: as its tiles.
     fn dock_round(&self) -> f32 {
         draw::dock_round(self.half * 2.0)
@@ -803,6 +838,17 @@ fn bat(cx: &Ctx) -> Option<(u8, Battery)> {
     cx.status.as_ref().and_then(|s| s.battery).and_then(|b| b.percent.map(|p| (p, b)))
 }
 
+/// The length of the battery's own item: none without a battery. Pure.
+fn battery_length(percent: Option<u8>, size: Size, vertical: bool, one: f32) -> f32 {
+    match percent {
+        None => 0.0,
+        Some(_) if size == Size::Small => one,
+        // Its number under it.
+        Some(_) if vertical => one + 14.0,
+        Some(p) => 34.0 + draw::measure(&format!("{p}%"), &bat_text()) + 8.0,
+    }
+}
+
 fn bat_text() -> Text {
     Text::new(12.0, theme::text_2()).w(500).num()
 }
@@ -846,6 +892,49 @@ fn line_text(size: f32, strong: bool) -> Text {
 
 /// A tray icon's cell along the bar.
 const TRAY: f32 = 28.0;
+
+/// The tray's icons on the bar or the dock: one row, or two of smaller ones (side by side at a side edge).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    /// How many icons there is room for.
+    shown: usize,
+    /// How many are in a row, and a cell's size along it.
+    per: usize,
+    cell: f32,
+    two: bool,
+}
+
+impl Grid {
+    /// For `n` icons, in rows `row` high where there are two. Pure.
+    fn of(n: usize, row: Option<f32>) -> Grid {
+        match row {
+            Some(row) if n > 1 => {
+                let shown = n.min(24);
+                Grid { shown, per: shown.div_ceil(2), cell: row, two: true }
+            }
+            _ => Grid { shown: n.min(12), per: n.min(12), cell: TRAY, two: false },
+        }
+    }
+
+    /// The row and the place in it that an icon has, or one that would come after the last. Pure.
+    fn place(&self, i: usize) -> (usize, usize) {
+        let row = if self.two { (i / self.per).min(1) } else { 0 };
+        (row, i.min(self.shown) - row * self.per)
+    }
+
+    /// The `i`th icon's cell, from `x` along the bar, in the slot `half` to either side of `cc` across it. Pure.
+    fn at(&self, i: usize, x: f32, cc: f32, half: f32, vertical: bool) -> R {
+        let (row, k) = self.place(i);
+        let across = if self.two { self.cell } else { half * 2.0 };
+        let (u, v) = (x + k as f32 * self.cell, cc - half + row as f32 * across);
+        if vertical { R::new(v, u, across, self.cell) } else { R::new(u, v, self.cell, across) }
+    }
+
+    /// How large an icon is.
+    fn icon(&self) -> f32 {
+        if self.two { (self.cell - 5.0).min(16.0) } else { 16.0 }
+    }
+}
 
 /// The words beside an item's picture.
 fn word_t() -> Text {
@@ -1046,7 +1135,7 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
         "island" => cx.island_w,
         "clock" => draw::measure(&cx.clock, &super::island::time_t()) + 20.0,
         "search" => worded("search"),
-        "start" if cx.start.is_some() => cx.one(),
+        "start" if cx.cfg.start_button != "none" => cx.one(),
         "apps" => cx.apps.as_ref().map(|a| a.tiles.len() as f32 * cx.one()).unwrap_or(0.0),
         "media" => match &cx.media {
             Some(m) if !m.title.is_empty() && v => cx.one(),
@@ -1057,7 +1146,7 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
             },
             _ => 0.0,
         },
-        "tray" => cx.on_bar.len().min(12) as f32 * TRAY + if cx.more { TRAY } else { 0.0 },
+        "tray" => cx.grid().per as f32 * cx.grid().cell + if cx.more { TRAY } else { 0.0 },
         "awake" if cx.awake => worded("awake"),
         "status" if v => 6.0 + 26.0 + 26.0 + if bat(cx).is_some() { 32.0 } else { 0.0 } + 4.0,
         "status" => {
@@ -1065,6 +1154,7 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
             8.0 + 26.0 + 26.0 + b + 8.0
         }
         "bell" | "shelf" => cx.one(),
+        "battery" => battery_length(bat(cx).map(|b| b.0), cx.size("battery"), v, cx.one()),
         "volume" | "brightness" if !v && cx.size(item) == Size::Large => 30.0 + SLIDER + 8.0 + draw::measure("100%", &word_t()) + 8.0,
         name if ctl_id(name).is_some() => worded(name),
         name if extras::is_mine(name) => extra_width(name, cx),
@@ -1195,13 +1285,13 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
             hits.push((slot, Hit::Search));
         }
         "start" => {
-            let Some((kind, img)) = &cx.start else { return };
             let (hv, pr) = is(Hit::Start);
+            let f = |c: &mut draw::Canvas| super::taskbar::draw_start(c, slot, &cx.cfg.start_button, cx.start_image.as_ref(), cx.launcher_open, hv, cx.on_dock);
             if cx.on_dock {
                 // A tile, as beside the apps.
-                c.with_transform(if pr { 0.97 } else { 1.0 }, slot.cx(), slot.cy(), 0.0, 0.0, |c| super::taskbar::draw_start(c, slot, kind, img.as_ref(), cx.launcher_open, hv, true));
+                c.with_transform(if pr { 0.97 } else { 1.0 }, slot.cx(), slot.cy(), 0.0, 0.0, f);
             } else {
-                button(c, cx, slot, hv, pr, cx.launcher_open, |c| super::taskbar::draw_start(c, slot, kind, img.as_ref(), cx.launcher_open, hv, false));
+                button(c, cx, slot, hv, pr, cx.launcher_open, f);
             }
             hits.push((slot, Hit::Start));
         }
@@ -1313,25 +1403,26 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 c.rrect(slot.x, slot.y, slot.w, slot.h, rad, theme::accent().alpha(0.14));
                 c.rrect_line(slot.x, slot.y, slot.w, slot.h, rad, theme::accent(), 1.2);
             }
-            let mut tx = x;
-            for &idx in cx.on_bar.iter().take(12) {
-                let r = cx.slot(tx, TRAY, cc);
+            let grid = cx.grid();
+            for (i, &idx) in cx.on_bar.iter().take(grid.shown).enumerate() {
+                let r = grid.at(i, x, cc, cx.half, v);
                 let (hv, pr) = is(Hit::Tray(idx));
+                let s = grid.icon();
                 button(c, cx, r, hv, pr, false, |c| match tray_icon(idx) {
-                    Some(p) => c.picture(&p, r.cx() - 8.0, r.cy() - 8.0, 16.0, 1.0),
+                    Some(p) => c.picture(&p, r.cx() - s / 2.0, r.cy() - s / 2.0, s, 1.0),
                     None => c.circle(r.cx(), r.cy(), 3.0, theme::faint()),
                 });
                 hits.push((r, Hit::Tray(idx)));
-                tx += TRAY;
             }
             if let Some(at) = cx.tray_drop {
                 // And between these two.
-                let r = cx.slot(x + at.min(cx.on_bar.len().min(12)) as f32 * TRAY - 1.0, 2.0, cc);
-                let (dx, dy) = if v { (cx.half - 9.0, 0.0) } else { (0.0, cx.half - 9.0) };
-                c.rrect(r.x + dx, r.y + dy, r.w - dx * 2.0, r.h - dy * 2.0, 1.0, theme::accent());
+                let r = grid.at(at, x, cc, cx.half, v);
+                let long = if grid.two { grid.cell - 4.0 } else { 18.0 };
+                let m = if v { R::new(r.cx() - long / 2.0, r.y - 1.0, long, 2.0) } else { R::new(r.x - 1.0, r.cy() - long / 2.0, 2.0, long) };
+                c.rrect(m.x, m.y, m.w, m.h, 1.0, theme::accent());
             }
             if cx.more {
-                let r = cx.slot(tx, TRAY, cc);
+                let r = cx.slot(x + grid.per as f32 * grid.cell, TRAY, cc);
                 let (hv, pr) = is(Hit::More);
                 let col = if cx.flyout_open || hv { theme::text() } else { theme::muted() };
                 button(c, cx, r, hv, pr, cx.flyout_open, |c| c.with_rotation(arrow_angle(cx.edge, cx.arrow), r.cx(), r.cy(), |c| c.icon(icon::CHEVRON_UP, r.cx(), r.cy(), 13.0, col, 1.8)));
@@ -1377,6 +1468,26 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                     }
                 }
             });
+        }
+        "battery" => {
+            let Some((p, b)) = bat(cx) else { return };
+            let h = Hit::Ctl("battery");
+            let (hv, pr) = is(h);
+            // Without the control centre's button it is what the open control centre belongs to.
+            let open = cx.quick_open && cx.cfg.zone_of("status").is_none();
+            let ink = if hv || open { theme::text() } else { theme::text_2() };
+            button(c, cx, slot, hv, pr, open, |c| match cx.size("battery") {
+                Size::Small => battery(c, slot.cx() - 11.0, slot.cy(), p, b),
+                _ if v => {
+                    battery(c, slot.cx() - 11.0, slot.cy() - 8.0, p, b);
+                    c.text(&p.to_string(), slot.x, slot.cy() + 1.0, slot.w, 15.0, &Text::new(10.5, ink).w(500).num().center());
+                }
+                _ => {
+                    battery(c, slot.x + 7.0, slot.cy(), p, b);
+                    c.text(&format!("{p}%"), slot.x + 34.0, slot.y, slot.w - 34.0, slot.h, &bat_text().color(ink));
+                }
+            });
+            hits.push((slot, h));
         }
         name if ctl_id(name).is_some() => {
             let id = ctl_id(name).unwrap_or("wifi");
@@ -1537,15 +1648,66 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         tells: extras::ITEMS.iter().filter(|i| cfg.zone_of(i).is_some_and(|z| (z > 2) == on_dock)).map(|i| (*i, a.extras.tell(i, cfg.clock_24h))).collect(),
         bright: a.taskbar.brightness,
         shelf: cfg.zone_of("shelf").filter(|z| (*z > 2) == on_dock).map(|_| super::shelf::item(a)),
-        start: cfg.zone_of("start").filter(|z| (*z > 2) == on_dock && cfg.start_button != "none").map(|_| (cfg.start_button.clone(), a.taskbar.start_image.as_ref().filter(|(p, _)| *p == cfg.start_image).map(|(_, i)| i.clone()))),
+        start_image: a.taskbar.start_image.as_ref().filter(|(p, _)| *p == cfg.start_image).map(|(_, i)| i.clone()),
         apps: cfg.zone_of("apps").filter(|z| (*z > 2) == on_dock && cfg.dock_apps).map(|_| super::taskbar::smalls(a, &cfg)),
         cfg,
     }
 }
 
+/// Whether these two stand above each other where there is room for two rows. Pure.
+fn stacks(a: &str, b: &str) -> bool {
+    matches!((a, b), ("cpu", "memory") | ("memory", "cpu"))
+}
+
+/// What shows of a row of items with these lengths (0: nothing to show now): each one's place in the row, or with `two` those
+/// of two that stand above each other. Pure.
+fn in_columns(items: &[String], ws: &[f32], two: bool) -> Vec<(usize, Option<usize>)> {
+    let shown: Vec<usize> = (0..items.len()).filter(|k| ws[*k] > 0.0).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < shown.len() {
+        let under = shown.get(i + 1).copied().filter(|n| two && stacks(&items[shown[i]], &items[*n]));
+        out.push((shown[i], under));
+        i += 1 + under.is_some() as usize;
+    }
+    out
+}
+
+/// The columns of a row of items on the dock, and how long each is. At a side edge there is no room for two short lines.
+fn columns(items: &[String], cx: &Ctx) -> Vec<((usize, Option<usize>), f32)> {
+    let ws: Vec<f32> = items.iter().map(|i| width_of(i, cx)).collect();
+    let long = |(k, under): (usize, Option<usize>)| match under {
+        Some(u) => line_width(&items[k], cx).max(line_width(&items[u], cx)),
+        None => ws[k],
+    };
+    in_columns(items, &ws, cx.two_rows() && !cx.vertical()).into_iter().map(|c| (c, long(c))).collect()
+}
+
+/// An item that stands above another: a small picture and its number, whatever its size.
+fn line_t() -> Text {
+    Text::new(11.0, theme::text_2()).w(500).num()
+}
+
+fn line_width(item: &str, cx: &Ctx) -> f32 {
+    let words = cx.tell(item).map_or(0.0, |t| draw::measure(&t.value, &line_t()));
+    22.0 + words.max(draw::measure("88%", &line_t())) + 7.0
+}
+
+fn draw_line(c: &mut draw::Canvas, item: &str, r: R, cx: &Ctx, hits: &mut Vec<(R, Hit)>) {
+    let Some(id) = extras::ITEMS.iter().find(|i| **i == item).copied() else { return };
+    let Some(t) = cx.tell(id) else { return };
+    let h = Hit::Extra(id);
+    let ink = if t.warn { theme::low() } else { theme::text_2() };
+    button(c, cx, r, cx.hover == Some(h), cx.pressed == Some(h), cx.page_of == Some(id), |c| {
+        c.icon(t.icon, r.x + 13.0, r.cy(), 12.0, ink, 1.3);
+        c.text(&t.value, r.x + 22.0, r.y, r.w - 24.0, r.h, &line_t().color(ink));
+    });
+    hits.push((r, h));
+}
+
 /// The length of a row of items on the dock (DIPs; 0 when none shows).
 pub fn row_width(items: &[String], cx: &Ctx) -> f32 {
-    let ws: Vec<f32> = items.iter().map(|i| width_of(i, cx)).filter(|w| *w > 0.0).collect();
+    let ws: Vec<f32> = columns(items, cx).into_iter().map(|c| c.1).collect();
     if ws.is_empty() { 0.0 } else { ws.iter().sum::<f32>() + GAP * (ws.len() - 1) as f32 }
 }
 
@@ -1555,13 +1717,17 @@ pub fn draw_row(c: &mut draw::Canvas, items: &[String], x: f32, cc: f32, cx: &Ct
     let mut out = Vec::new();
     let mut ix = x;
     IN_PILL.with(|p| p.set(false));
-    for (k, item) in items.iter().enumerate() {
-        let w = width_of(item, cx);
-        if w <= 0.0 {
-            continue;
+    for ((k, under), w) in columns(items, cx) {
+        if let Some(u) = under {
+            for (k, y) in [(k, cc - cx.half), (u, cc)] {
+                let r = R::new(ix, y, w, cx.half);
+                draw_line(c, &items[k], r, cx, hits);
+                out.push((k, r));
+            }
+        } else {
+            draw_item(c, &items[k], ix, w, cc, cx, hits);
+            out.push((k, cx.slot(ix, w, cc)));
         }
-        draw_item(c, item, ix, w, cc, cx, hits);
-        out.push((k, cx.slot(ix, w, cc)));
         ix += w + GAP;
     }
     out
@@ -1668,7 +1834,7 @@ fn render_view(a: &mut App, vi: usize) {
                 BarForm::Islands | BarForm::Hanging => {}
                 BarForm::Floating => {
                     let p = pill(geo.end, width - geo.end * 2.0);
-                    c.panel_close(p.x, p.y, p.w, p.h, 15.0);
+                    c.panel_bare(p.x, p.y, p.w, p.h, 15.0);
                 }
                 BarForm::Bar => {
                     let p = area(0.0, 0.0, width, thick);
@@ -1777,6 +1943,7 @@ fn render_view(a: &mut App, vi: usize) {
     let off = ((1.0 - reveal) * (total + 4.0) * scale) as i32;
     if !v.hidden_for_fullscreen {
         let (x, y) = slid(rest, edge, off);
+        v.surf.keep_on(super::screens::bounds(if main { gdi::screen() } else { v.monitor }, off));
         v.surf.present(x - v.surf.px(edges.0), y - v.surf.px(edges.1), 1.0);
     }
     if moving {
@@ -1933,7 +2100,7 @@ fn on_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     unsafe {
         let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
     }
-    let up = (util::hiword(wparam.0) as i16) > 0;
+    let up = config::get().turn(util::hiword(wparam.0) as i16 as i32) > 0;
     match hit_at(hwnd, pt.x, pt.y).map(|(h, _)| h) {
         Some(Hit::Ctl("volume") | Hit::Slide("volume") | Hit::Sound) => super::quick::nudge("volume", up),
         Some(Hit::Ctl("brightness") | Hit::Slide("brightness")) => super::quick::nudge("brightness", up),
@@ -1950,12 +2117,8 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         Hit::More => ("Hidden icons".into(), ""),
         Hit::Awake => ("Keep awake".into(), "awake"),
         Hit::Net => (a.taskbar.status.as_ref().and_then(|s| s.network.as_ref()).map(|n| if n.internet { n.name.clone() } else { format!("{}\nNo internet", n.name) }).unwrap_or_else(|| "Not connected".into()), "control"),
-        Hit::Sound => (volume_said(a.taskbar.volume), "control"),
-        Hit::Battery => {
-            let b = a.taskbar.status.as_ref().and_then(|s| s.battery);
-            let said = b.and_then(|b| b.percent.map(|p| format!("Battery {p}%{}", if b.charging { ", charging" } else if b.on_ac { ", plugged in" } else { "" })));
-            (said.unwrap_or_else(|| "Battery".into()), "control")
-        }
+        Hit::Sound => (volume_said(a.taskbar.volume, a.taskbar.output.as_deref()), "control"),
+        Hit::Battery | Hit::Ctl("battery") => (a.taskbar.status.as_ref().and_then(|s| s.battery).map(|b| b.said()).unwrap_or_else(|| "Battery".into()), "control"),
         Hit::Bell => ("Notifications".into(), "notifications"),
         Hit::Search | Hit::Start => ("Search".into(), "search"),
         // An app's tile says what the dock's would.
@@ -1964,7 +2127,7 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         Hit::Media => ("Play or pause".into(), "play"),
         Hit::Clock => ("Calendar".into(), "calendar"),
         Hit::App => (String::new(), ""),
-        Hit::Ctl("volume") | Hit::Slide("volume") => (volume_said(a.taskbar.volume), "control"),
+        Hit::Ctl("volume") | Hit::Slide("volume") => (volume_said(a.taskbar.volume, a.taskbar.output.as_deref()), "control"),
         Hit::Skip(next) => (if next { "Next track" } else { "Previous track" }.into(), if next { "next" } else { "previous" }),
         Hit::Slide(id) => (label(id), "control"),
         Hit::Live(id) => (super::island::part_said(a, id), ""),
@@ -1976,13 +2139,11 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
     }
 }
 
-/// Pure.
-fn volume_said(v: Option<sys::audio::Volume>) -> String {
-    match v {
-        Some(v) if v.muted => "Volume: muted".into(),
-        Some(v) => format!("Volume {:.0}%", v.level * 100.0),
-        None => "No sound output".into(),
-    }
+/// "Volume 40%", and where it plays on a line of its own: "Headphones (Realtek(R) Audio)". Pure.
+fn volume_said(v: Option<sys::audio::Volume>, output: Option<&str>) -> String {
+    let Some(v) = v else { return "No sound output".into() };
+    let level = if v.muted { "Volume: muted".into() } else { format!("Volume {:.0}%", v.level * 100.0) };
+    output.map(|o| format!("{level}\n{o}")).unwrap_or(level)
 }
 
 /// A tray icon's own tip, else its program's name.
@@ -2018,13 +2179,8 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
             }
         }
         Hit::Desk(i) => {
-            let cur = with_app(|a| a.topbar.desks.1).unwrap_or(0);
-            sys::desktops::switch(i as i32 - cur as i32);
-            with_app(|a| {
-                a.topbar.desks.1 = i;
-                a.topbar.desk_x.to(i as f32, 260, Curve::InOut);
-                gdi::invalidate(a.topbar.hwnd);
-            });
+            sys::desktops::go(i);
+            refresh();
         }
         Hit::Tray(i) => {
             let what = if double { tray::Click::Double } else if right { tray::Click::Right } else { tray::Click::Left };
@@ -2051,7 +2207,7 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
         Hit::Bell if !right => super::notif::toggle_panel(),
         Hit::Clock if !right => super::calendar::toggle(),
         Hit::Search if !right => super::launcher::toggle(),
-        Hit::Ctl("volume" | "brightness") if !right => super::quick::toggle(),
+        Hit::Ctl("volume" | "brightness" | "battery") if !right => super::quick::toggle(),
         Hit::Slide(_) => {}
         Hit::Live(id) => super::island::part_click(id),
         Hit::Extra("event") => super::calendar::toggle(),
@@ -2073,7 +2229,7 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
 fn hit_at(hwnd: HWND, x: i32, y: i32) -> Option<(Hit, R)> {
     with_app(|a| {
         let v = a.topbar.view(hwnd)?;
-        let (dx, dy) = v.surf.dip(x, y);
+        let (dx, dy) = v.surf.spot(x, y);
         v.hits.iter().find(|(r, _)| r.contains(dx, dy)).map(|(r, h)| (*h, *r))
     })
     .flatten()
@@ -2271,6 +2427,12 @@ fn place_among(rects: &[RECT], pt: (i32, i32), vert: bool, per: usize) -> usize 
     0
 }
 
+/// How many of the icons, in their order, are in the first of their rows (or columns, `vert`). Pure.
+fn first_row(rects: &[RECT], vert: bool) -> usize {
+    let across = |r: &RECT| if vert { r.left } else { r.top };
+    rects.iter().take_while(|r| across(r) == across(&rects[0])).count()
+}
+
 fn cursor() -> (i32, i32) {
     let mut p = windows::Win32::Foundation::POINT::default();
     unsafe {
@@ -2296,7 +2458,7 @@ fn drop_targets(a: &App, pt: (i32, i32)) -> (Option<usize>, Option<usize>) {
     let icons = if on_dock { super::taskbar::tray_icons_at(a, pt) } else { bar_icons_at(a, pt) };
     let rects: Vec<RECT> = icons.into_iter().map(|i| i.1).collect();
     let edge = if on_dock { cfg.dock_edge } else { cfg.bar_edge };
-    (None, Some(place_among(&rects, pt, edge.vertical(), usize::MAX / 2)))
+    (None, Some(place_among(&rects, pt, edge.vertical(), first_row(&rects, edge.vertical()))))
 }
 
 /// The tray icons on the bar under `pt`, in order: their places in the tray and on the screen, in pixels.
@@ -2458,6 +2620,9 @@ fn render_flyout(a: &mut App) {
     if f.pres.gone() {
         unsafe {
             let _ = ShowWindow(f.hwnd, SW_HIDE);
+        }
+        if f.surf.w > 0 {
+            f.surf.rest();
         }
         return;
     }
@@ -2805,6 +2970,16 @@ unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             }
             LRESULT(0)
         }
+        // On its screen, or that screen's scaling is another one now.
+        WM_DPICHANGED => {
+            let fits = with_app(|a| {
+                let v = a.topbar.view(hwnd)?;
+                let t = if config::get().bar_edge.vertical() { v.rest.right - v.rest.left } else { v.rest.bottom - v.rest.top };
+                Some(t == gdi::px_on(&v.monitor, thickness() as i32))
+            });
+            if fits == Some(Some(true)) { gdi::invalidate(hwnd) } else { super::ui_call(super::place_bars) }
+            LRESULT(0)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE => LRESULT(0),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -2827,6 +3002,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             if wparam.0 == 1 {
                 place(hwnd, false, false);
             }
+            LRESULT(0)
+        }
+        // See the dock's.
+        WM_DPICHANGED if with_app(|_| ()).is_none() => {
+            super::ui_call(super::place_bars);
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -2887,10 +3067,162 @@ mod tests {
 
     #[test]
     fn what_a_charge_means() {
-        let on_battery = |p| charge(p, Battery { percent: Some(p), charging: false, on_ac: false });
+        let _held = draw::tests::LOOK.lock();
+        // Text is measured, and each test has a thread of its own.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let on_battery = |p| charge(p, Battery { percent: Some(p), charging: false, on_ac: false, left: None });
         assert_eq!([100, 21, 20, 10, 9, 0].map(on_battery), [Charge::Plenty, Charge::Plenty, Charge::Low, Charge::Low, Charge::Empty, Charge::Empty]);
-        assert_eq!(charge(5, Battery { percent: Some(5), charging: true, on_ac: true }), Charge::Plugged);
-        assert_eq!(charge(80, Battery { percent: Some(80), charging: false, on_ac: true }), Charge::Plugged, "held at a limit");
+        // An item of its own takes no room where there is none.
+        for v in [false, true] {
+            assert_eq!([Size::Small, Size::Medium].map(|s| battery_length(None, s, v, 30.0)), [0.0, 0.0]);
+            assert!(battery_length(Some(62), Size::Small, v, 30.0) == 30.0 && battery_length(Some(62), Size::Medium, v, 30.0) > 40.0);
+        }
+        assert_eq!(item_of(Hit::Ctl("battery")), Some("battery"), "not the control centre's button");
+        assert_eq!(charge(5, Battery { percent: Some(5), charging: true, on_ac: true, left: None }), Charge::Plugged);
+        assert_eq!(charge(80, Battery { percent: Some(80), charging: false, on_ac: true, left: None }), Charge::Plugged, "held at a limit");
+    }
+
+    /// What items on a dock with tiles `tile` large are drawn with: `icons` in the tray, and the processor and memory told.
+    fn on_dock(tile: &str, edge: Edge, two: bool, icons: usize) -> Ctx {
+        let mut cfg = config::Config { dock_size: tile.into(), dock_two_rows: two, dock_edge: edge, ..Default::default() };
+        cfg.dock_right = ["cpu", "memory", "tray"].map(String::from).to_vec();
+        let tell = |value: &str| Tell { icon: icon::CPU, value: value.into(), full: String::new(), sub: String::new(), level: Some(0.4), warn: false, graph: Vec::new(), nothing: false };
+        Ctx {
+            hover: None,
+            pressed: None,
+            desks: (1, 0),
+            dx: 0.0,
+            title: String::new(),
+            on_bar: (0..icons).collect(),
+            more: true,
+            flyout_open: false,
+            arrow: 0.0,
+            quick_open: false,
+            page_of: None,
+            notif_open: false,
+            calendar_open: false,
+            focus: false,
+            awake: false,
+            count: 0,
+            vol: None,
+            status: None,
+            media: None,
+            launcher_open: false,
+            clock: String::new(),
+            squeeze: 0,
+            island_w: 0.0,
+            island: Vec::new(),
+            tray_drop: None,
+            airplane: false,
+            mic_off: false,
+            hotspot: false,
+            layout: String::new(),
+            in_use: (false, false),
+            limits: Vec::new(),
+            on_dock: true,
+            edge,
+            half: cfg.tile() / 2.0 - 1.0,
+            tells: vec![("cpu", tell("41%")), ("memory", tell("63%"))],
+            bright: None,
+            shelf: None,
+            start_image: None,
+            apps: None,
+            cfg: std::rc::Rc::new(cfg),
+        }
+    }
+
+    /// Where everything on such a dock can be clicked, and the items' places.
+    fn laid_out(cx: &Ctx) -> (Vec<(R, Hit)>, Vec<(usize, R)>) {
+        let (mut hits, mut slots) = (Vec::new(), Vec::new());
+        draw::tests::pixels(1.0, |c| slots = draw_row(c, &cx.cfg.dock_right, 10.0, 100.0, cx, &mut hits));
+        (hits, slots)
+    }
+
+    #[test]
+    fn two_rows_on_the_dock_where_there_is_room() {
+        let _held = draw::tests::LOOK.lock();
+        let row = |cx: &Ctx| row_width(&cx.cfg.dock_right, cx);
+        for (tile, high) in [("medium", 38.0), ("large", 46.0)] {
+            for edge in config::EDGES.map(|e| e.0) {
+                let (one, two) = (on_dock(tile, edge, false, 5), on_dock(tile, edge, true, 5));
+                assert!(row(&two) < row(&one) - 50.0, "{tile}, {edge:?}: {} then {}", row(&one), row(&two));
+                let (hits, _) = laid_out(&two);
+                // Everything has a place of its own, across the whole height of an item and no more.
+                assert_eq!(hits.len(), 2 + 5 + 1);
+                let apart = |a: &R, b: &R| a.right() <= b.x + 0.01 || b.right() <= a.x + 0.01 || a.bottom() <= b.y + 0.01 || b.bottom() <= a.y + 0.01;
+                for (i, (r, h)) in hits.iter().enumerate() {
+                    assert!(hits[..i].iter().all(|(o, _)| apart(o, r)), "{tile}, {edge:?}: {h:?} lies over another");
+                    let (a, b, along) = if edge.vertical() { (r.x, r.right(), r.bottom()) } else { (r.y, r.bottom(), r.right()) };
+                    assert!(a >= 100.0 - high / 2.0 - 0.01 && b <= 100.0 + high / 2.0 + 0.01 && along <= 10.0 + row(&two) + 0.01, "{tile}, {edge:?}: {h:?} at {r:?}");
+                }
+                // Three icons in the first row, two in the second, in their order.
+                let cell = |i: usize| hits.iter().find(|h| h.1 == Hit::Tray(i)).unwrap().0;
+                let v = |r: R| if edge.vertical() { r.x } else { r.y };
+                let u = |r: R| if edge.vertical() { r.y } else { r.x };
+                assert!(v(cell(0)) == v(cell(2)) && v(cell(3)) > v(cell(0)) && v(cell(3)) == v(cell(4)) && u(cell(3)) == u(cell(0)) && u(cell(1)) > u(cell(0)));
+            }
+        }
+        // Small tiles have no room, and off is off.
+        assert_eq!(row(&on_dock("small", Edge::Bottom, true, 5)), row(&on_dock("small", Edge::Bottom, false, 5)));
+        // One icon alone is as large as ever.
+        assert_eq!(on_dock("medium", Edge::Bottom, true, 1).grid(), on_dock("medium", Edge::Bottom, false, 1).grid());
+    }
+
+    #[test]
+    fn the_processor_stands_over_the_memory() {
+        let _held = draw::tests::LOOK.lock();
+        let (hits, slots) = laid_out(&on_dock("medium", Edge::Bottom, true, 0));
+        let of = |id| hits.iter().find(|h| h.1 == Hit::Extra(id)).unwrap().0;
+        let (cpu, memory) = (of("cpu"), of("memory"));
+        assert!(cpu.bottom() == memory.y && cpu.x == memory.x && cpu.w == memory.w && cpu.h == 19.0, "{cpu:?} {memory:?}");
+        assert_eq!(slots[..2], [(0, cpu), (1, memory)], "a drop finds both");
+        // At a side they are one after the other, as ever.
+        let (hits, _) = laid_out(&on_dock("medium", Edge::Left, true, 0));
+        assert!(hits[1].0.y >= hits[0].0.bottom());
+
+        let items = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let all = [40.0; 4];
+        assert_eq!(in_columns(&items(&["bell", "memory", "cpu", "clock"]), &all, true), [(0, None), (1, Some(2)), (3, None)], "in the order they have");
+        assert_eq!(in_columns(&items(&["cpu", "bell", "memory", "cpu"]), &all, true), [(0, None), (1, None), (2, Some(3))]);
+        assert_eq!(in_columns(&items(&["cpu", "awake", "memory", "tray"]), &[40.0, 0.0, 40.0, 0.0], true), [(0, Some(2))], "what does not show is not between them");
+        assert_eq!(in_columns(&items(&["cpu", "memory"]), &all, false), [(0, None), (1, None)]);
+    }
+
+    #[test]
+    fn a_dragged_icon_finds_its_place_in_both_rows() {
+        let _held = draw::tests::LOOK.lock();
+        for edge in [Edge::Bottom, Edge::Right] {
+            let v = edge.vertical();
+            let cx = on_dock("medium", edge, true, 5);
+            let (hits, _) = laid_out(&cx);
+            let rects: Vec<RECT> = hits.iter().filter(|h| matches!(h.1, Hit::Tray(_))).map(|(r, _)| gdi::rect(r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32)).collect();
+            let per = first_row(&rects, v);
+            assert_eq!(per, 3, "{edge:?}");
+            // Just before the middle of an icon is in front of it, just after is behind it.
+            let near = |i: usize, d: i32| {
+                let m = ((rects[i].left + rects[i].right) / 2, (rects[i].top + rects[i].bottom) / 2);
+                place_among(&rects, if v { (m.0, m.1 + d) } else { (m.0 + d, m.1) }, v, per)
+            };
+            assert_eq!([near(0, -4), near(0, 4), near(2, -4), near(2, 4)], [0, 1, 2, 3], "{edge:?}");
+            assert_eq!([near(3, -4), near(3, 4), near(4, 4)], [3, 4, 5], "{edge:?}");
+        }
+        let (a, b) = (gdi::rect(0, 0, 28, 38), gdi::rect(28, 0, 56, 38));
+        assert_eq!([first_row(&[a, b], false), first_row(&[], false)], [2, 0], "one row holds them all");
+        // The mark for the place after the last is behind it, in its row.
+        for (n, last) in [(5, (1, 2)), (6, (1, 3)), (2, (1, 1))] {
+            assert_eq!(Grid::of(n, Some(19.0)).place(n), last, "{n} icons");
+        }
+    }
+
+    #[test]
+    fn the_volume_says_where_it_plays() {
+        let v = |muted| Some(sys::audio::Volume { level: 0.4, muted });
+        assert_eq!(volume_said(v(false), Some("Headphones (USB)")), "Volume 40%\nHeadphones (USB)");
+        assert_eq!(volume_said(v(true), Some("Headphones (USB)")), "Volume: muted\nHeadphones (USB)");
+        assert_eq!(volume_said(v(false), None), "Volume 40%", "its name is not known");
+        assert_eq!(volume_said(None, None), "No sound output");
     }
 
     #[test]

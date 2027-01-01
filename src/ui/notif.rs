@@ -143,27 +143,55 @@ pub fn look_now() {
     LOOK.ring();
 }
 
-/// How long until the list is read again. Windows does not say when it changes to a program like Hull, but its banner does:
-/// once one was heard to come with a notification, the regular look is only for those that come without a banner. While the
-/// screen is off nobody sees one, and without access there is only that to look for. Pure.
-fn pause(access: Access, screen_off: bool, heard: bool) -> std::time::Duration {
-    std::time::Duration::from_secs(match (access, screen_off) {
-        (_, true) => 600,
-        (Access::Allowed, _) if heard => 10,
-        (Access::Allowed, _) => 3,
+/// Who says that there is a new notification.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Word {
+    /// Windows itself (`notify::follow`).
+    Windows,
+    /// Its banner was heard to come with one.
+    Banner,
+    Nobody,
+}
+
+/// How long until the list is looked at again, unless something is heard before. Where Windows says when it changes, that is
+/// only for whether Hull may still read it; else the look is what finds the notifications that come without a banner. While
+/// the screen is off nobody sees one, and without access there is only that to look for. Pure.
+fn pause(access: Access, screen_off: bool, word: Word) -> std::time::Duration {
+    std::time::Duration::from_secs(match (access, screen_off, word) {
+        (_, true, _) => 600,
+        (Access::Allowed, _, Word::Banner) => 10,
+        (Access::Allowed, _, Word::Nobody) => 3,
         _ => 30,
     })
 }
 
+/// How long Windows' word that no notification came is taken for it (seconds), once it was seen to tell of one, and before.
+const SURE: [u64; 2] = [600, 120];
+
 /// Follows Windows' notification list, and whether Hull may read it (the user can say so in Windows' settings at any time).
 pub fn start_watcher() {
     super::spawn("hull-notify", || {
+        // In the dark nobody waits for it: it is read when the screen comes on.
+        let follows = notify::follow(|| {
+            if !super::idle::screen_off() {
+                look_now();
+            }
+        });
+        post_mail(Mail::Log(format!("notifications: {}", if follows { "Windows tells of them" } else { "looked for" })));
         let mut access = None;
         let (mut newest, mut rung, mut heard) = (0, false, false);
+        // The list as it was read last, and when that was; whether its texts may have changed since.
+        let mut last: Option<(Vec<Toast>, std::time::Instant)> = None;
+        let mut stale = false;
+        // Windows' stamp before the look before this one, and how often there was a new notification that it had not told of.
+        let (mut stamp, mut untold) = (notify::stamp(), 0);
+        // It was seen to tell of one; and when the list itself was looked at last.
+        let (mut proven, mut looked) = (false, std::time::Instant::now());
         loop {
             let now = notify::access();
             if access != Some(now) {
                 access = Some(now);
+                last = None;
                 post_mail(Mail::Log(format!("notifications: access {now:?}")));
                 post_mail(Mail::Access(now));
                 if now != Access::Allowed {
@@ -172,19 +200,57 @@ pub fn start_watcher() {
             }
             let mut news = false;
             if now == Access::Allowed {
-                if let Ok(list) = notify::list() {
-                    let last = list.iter().map(|t| t.when).max().unwrap_or(0);
-                    news = last > newest;
-                    heard |= rung && newest > 0 && news;
-                    newest = newest.max(last);
-                    post_mail(Mail::Toasts(list));
+                let before = notify::stamp();
+                // Windows unpacks every notification for a look at them: one that nobody rang for is left out while the stamp is
+                // the same, but for now and then.
+                let word_kept = follows && untold == 0 && before == stamp && looked.elapsed().as_secs() < SURE[!proven as usize];
+                if rung || stale || last.is_none() || !word_kept {
+                    looked = std::time::Instant::now();
+                    if let Ok(ids) = notify::ids() {
+                        let latest = ids.iter().map(|i| i.1).max().unwrap_or(0);
+                        news = latest > newest;
+                        heard |= rung && newest > 0 && news;
+                        if news && newest > 0 {
+                            let told = notify::stamp() != stamp;
+                            proven |= told;
+                            untold += !told as u32;
+                        }
+                        newest = newest.max(latest);
+                        stale |= rung;
+                        let same = last.as_ref().is_some_and(|l| same_ones(&l.0, &ids));
+                        // One that changes its text many times a second is not read as often.
+                        let again = stale && last.as_ref().is_none_or(|l| !rung || l.1.elapsed().as_secs() >= 3);
+                        let mut tell = rung;
+                        if !same || again {
+                            if let Ok(list) = notify::list() {
+                                last = Some((list, std::time::Instant::now()));
+                                stale = false;
+                                tell = true;
+                            }
+                        }
+                        // Whoever rang waits for it, also when nothing is new.
+                        if let Some((list, _)) = last.as_ref().filter(|_| tell) {
+                            post_mail(Mail::Toasts(list.clone()));
+                        }
+                    }
                 }
+                stamp = before;
             }
+            let word = match (follows && untold < 2, heard) {
+                (true, _) => Word::Windows,
+                (_, true) => Word::Banner,
+                _ => Word::Nobody,
+            };
             // The banner can be a moment ahead of the list.
-            let again = rung && !news && now == Access::Allowed;
-            rung = LOOK.wait(if again { std::time::Duration::from_secs(1) } else { pause(now, super::idle::screen_off(), heard) });
+            let soon = now == Access::Allowed && (stale || rung && !news);
+            rung = LOOK.wait(if soon { std::time::Duration::from_secs(1) } else { pause(now, super::idle::screen_off(), word) });
         }
     });
+}
+
+/// Whether these are the notifications of the list that was read. Pure.
+fn same_ones(list: &[Toast], ids: &[(u32, i64)]) -> bool {
+    list.len() == ids.len() && ids.iter().all(|i| list.iter().any(|t| (t.id, t.when) == *i))
 }
 
 pub fn on_access(a: Access) {
@@ -549,7 +615,7 @@ pub fn open(item: &Item) -> bool {
         None => false,
         Some(Ok(h)) => {
             // Of several, the one used last.
-            crate::sys::tasks::activate(super::taskbar::latest_of(h));
+            crate::sys::tasks::activate(super::taskbar::latest_of_app(h));
             true
         }
         Some(Err(Some(entry))) => {
@@ -834,12 +900,24 @@ mod tests {
 
     #[test]
     fn the_list_is_read_less_often_when_windows_tells() {
-        let s = |a, off, heard| pause(a, off, heard).as_secs();
-        assert!(s(Access::Allowed, false, false) < s(Access::Allowed, false, true));
-        assert!(s(Access::Allowed, true, false) > 60 && s(Access::Denied, true, false) > 60, "nobody is looking");
-        for a in [Access::Denied, Access::Unspecified, Access::Unavailable] {
-            assert!(s(a, false, true) <= 60, "access given later is noticed");
+        let s = |a, off, word| pause(a, off, word).as_secs();
+        assert!(s(Access::Allowed, false, Word::Nobody) < s(Access::Allowed, false, Word::Banner));
+        assert!(s(Access::Allowed, false, Word::Banner) < s(Access::Allowed, false, Word::Windows));
+        assert!(s(Access::Allowed, true, Word::Nobody) > 60 && s(Access::Denied, true, Word::Nobody) > 60, "nobody is looking");
+        for a in [Access::Allowed, Access::Denied, Access::Unspecified, Access::Unavailable] {
+            assert!(s(a, false, Word::Windows) <= 60, "access given or taken later is noticed");
         }
+    }
+
+    #[test]
+    fn the_same_notifications_are_not_read_again() {
+        let t = |id, when| Toast { id, when, app: String::new(), title: String::new(), body: String::new(), logo: None, app_id: String::new() };
+        let list = [t(2, 20), t(1, 10)];
+        assert!(same_ones(&list, &[(1, 10), (2, 20)]), "in any order");
+        assert!(!same_ones(&list, &[(1, 10)]), "one went");
+        assert!(!same_ones(&list, &[(1, 10), (3, 30)]), "another one");
+        assert!(!same_ones(&list, &[(1, 10), (2, 30)]), "the same number again, for a new one");
+        assert!(same_ones(&[], &[]));
     }
 
     fn entry(name: &str, target: Target) -> Entry {

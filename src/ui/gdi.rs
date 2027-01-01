@@ -17,6 +17,17 @@ pub fn px(hwnd: HWND, v: i32) -> i32 {
     v * dpi(hwnd) / 96
 }
 
+/// `v` device-independent pixels at the scaling of screen `s`: for a window that may not be on it yet.
+pub fn px_on(s: &RECT, v: i32) -> i32 {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let (mut x, mut y) = (0u32, 0u32);
+    unsafe {
+        let m = MonitorFromRect(s, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    v * if x == 0 { 96 } else { x as i32 } / 96
+}
+
 /// A window's rectangle on screen (pixels).
 pub fn window_rect(h: HWND) -> RECT {
     let mut r = RECT::default();
@@ -180,10 +191,15 @@ pub fn pointer_monitor() -> RECT {
     monitor_at(x, y)
 }
 
-/// The primary monitor's work area (what maximized windows fill).
+/// The primary monitor's work area (what maximized windows fill). Asked of the monitor: `SPI_GETWORKAREA` says the same and
+/// takes forty times as long.
 pub fn work_area() -> RECT {
     let mut rc = RECT::default();
     unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromPoint(Default::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool() {
+            return mi.rcWork;
+        }
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut rc as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     }
     rc
@@ -192,6 +208,53 @@ pub fn work_area() -> RECT {
 pub fn hide(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+thread_local! {
+    /// Hidden windows whose picture Windows still has, and since when.
+    static HIDDEN: std::cell::RefCell<Vec<(isize, std::time::Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How long a panel stays closed before its picture goes: one that is opened again and again opens a little sooner with it.
+const KEEP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A layered window was hidden: Windows keeps the picture it was handed, in Hull's memory and as large as the window, until
+/// `forget_pictures`.
+pub fn forget_soon(hwnd: HWND) {
+    HIDDEN.with(|h| {
+        let mut h = h.borrow_mut();
+        let id = hwnd.0 as isize;
+        // Some say so with every drawing of nothing.
+        if !h.iter().any(|x| x.0 == id) {
+            h.push((id, std::time::Instant::now()));
+        }
+    });
+}
+
+/// It is shown, or about to be.
+pub fn needed(hwnd: HWND) {
+    HIDDEN.with(|h| h.borrow_mut().retain(|x| x.0 != hwnd.0 as isize));
+}
+
+/// Takes their pictures from the windows that have been hidden for a while, or from all hidden ones `now`. A picture goes with
+/// the layered style, which is put back at once: the next picture finds the window as it was, where it was.
+pub fn forget_pictures(now: bool) {
+    let due: Vec<isize> = HIDDEN.with(|h| {
+        let mut h = h.borrow_mut();
+        let due = h.iter().filter(|x| now || x.1.elapsed() >= KEEP).map(|x| x.0).collect();
+        h.retain(|x| !now && x.1.elapsed() < KEEP);
+        due
+    });
+    for h in due {
+        let hwnd = HWND(h as *mut _);
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if !visible(hwnd) && style & WS_EX_LAYERED.0 as isize != 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+            }
+        }
     }
 }
 

@@ -236,6 +236,7 @@ fn drag_end() -> bool {
     if !on_card {
         close();
         sys::snap::move_to(w, now);
+        super::taskbar::window_moved();
         tasks::activate(w);
     }
     true

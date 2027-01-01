@@ -11,7 +11,7 @@ layered window, so corners are rounded, shadows are soft and clicks pass through
 
 | Part | What it is |
 |---|---|
-| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, now playing, tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
+| Top bar | Items in three parts you arrange in Settings (desktops, app in front, the island, a clock, a search button, now playing, tray icons, the keep-awake cup, Wi-Fi/sound/battery as one button, the bell). By default: virtual-desktop switcher (click a number to move there; it lights up at once), the app in front, tray icons (the ones Windows would show on its taskbar; the rest behind an arrow, or all of them), a cup while Keep awake is on, network, volume and battery buttons (each with its own hover and press) that open the control centre, and a bell |
 | Island | A black pill at the top centre: date and time, and what goes on beside them. Click it for the calendar. Volume, brightness, short confirmations ("Wi-Fi off") and notifications come in pop-ups below it, never over it |
 | Dock | Floating strip at the bottom: a start button (Windows' four panes, a search glass, or your own picture) that opens the search palette, then one tile per app with its icon (Store apps and Settings included), however many windows it has; a bar marks the app in front, two dots an app with several windows, tiles lift on hover. Small, medium or large; always shown or auto-hidden |
 | Search palette | Apps, files and Hull commands (lock, sleep, restart, shut down, sign out, settings, dark mode, Wi-Fi, Bluetooth, focus, sound output, eject, screenshot to text...) in one box; what ends an app or everything open wants Enter twice. It unfolds from its search line, results arrive one after the other and trade places as you type, and the light flows to the chosen one; you can type from the first moment |
@@ -20,7 +20,8 @@ layered window, so corners are rounded, shadows are soft and clicks pass through
 | Hull Settings | An app window of its own, in the dock and Alt+Tab, that can be resized. Six pages (Layout, Look, Control centre, Notifications, Shortcuts, System), a search over every setting, a picture of the screen to arrange the dock and the top bar in, a colour picker, a mark on what was changed, and Undo. See Settings below |
 | Alt+Tab | A grid of cards with each program's icon; the light flows from card to card. Alt+` does the same with only the windows of the app in front |
 
-The desktop is Windows' own: Hull covers nothing of it. (In Shell mode, where Explorer does not run, Hull shows only the
+The desktop is Windows' own: Hull covers nothing of it, and takes a right click on it only when you ask for that (see
+"A menu of Hull's own on the desktop"). (In Shell mode, where Explorer does not run, Hull shows only the
 wallpaper.)
 
 Hull draws on the processor, not the graphics card: that takes less memory and is faster here (see `ON_THE_CPU` in
@@ -57,11 +58,14 @@ wallpaper_colours = false # true: background, text and accent come from the wall
 
 [dock]
 auto_hide = false
+hide_for_windows = false # with auto_hide, true: it stays out until a window lies where it is
 hide_delay = 500         # ms it stays after the pointer leaves
 instant = false          # auto-hidden, it comes and goes at once: no slide, no hide_delay
 hide_minimized = false   # true: minimized windows are not on the dock
+separate_windows = false # true: a tile for every window, not one for each app
 preview_minimized = false # true: they show their last picture in previews and Alt+Tab
 size = "medium"          # small | medium | large
+two_rows = false         # true: the processor above the memory, tray icons in two rows (not with small tiles)
 start_button = "windows" # windows | search | hull | image | none
 edge = "bottom"          # bottom | top | left | right
 style = "islands"        # islands | bar
@@ -78,13 +82,14 @@ pinned = []              # programs' paths, or Store apps' IDs ("Microsoft.Windo
 
 [topbar]
 auto_hide = false
+hide_for_windows = false # with auto_hide, true: it stays out until a window lies where it is
 hide_delay = 500
 instant = false
 style = "islands"        # islands | floating | hanging | bar | clear
 size = "medium"          # small | medium | large
 edge = "top"             # top | bottom | left | right
 # Items: desktops, app, island, clock, search, media, tray, awake, control (the control centre), bell, cpu, memory, disk,
-# network, weather, timer, event, todo, in-use, limits, and most of the control centre's controls
+# network, battery, weather, timer, event, todo, in-use, limits, and most of the control centre's controls
 left = ["desktops", "app"]
 center = ["island"]
 right = ["tray", "awake", "control", "bell"]
@@ -111,6 +116,9 @@ place = ""               # empty: nobody is asked
 at = ""                  # where that is, filled in by Hull
 fahrenheit = false
 
+[scroll]
+reverse_levels = false   # true: scrolling up turns volume and brightness down
+
 [calendar]
 calendars = []           # .ics files or https addresses, only read
 remind = 10              # minutes before an appointment; 0: never
@@ -122,6 +130,9 @@ off = []                 # accounts taken away
 
 [popups]
 dnd = false              # do not disturb: notifications go quietly to the panel
+
+[desktop]
+menu = false             # true: a right click on the empty desktop opens Hull's own menu
 
 [clipboard]
 history = true           # Win+V lists what was copied
@@ -173,7 +184,7 @@ The Settings window has eleven pages:
 | AI limits | The accounts whose plan limits show: add, connect or remove them, and whether whole email addresses show |
 | Search and tools | What search finds, the clipboard history, the colour picker |
 | Shortcuts | The trackpad's taps and swipes, and every command's keys |
-| System | What Hull replaces, starting at sign-in, the `hull` command, restart and quit |
+| System | What Hull replaces, its own menu on the desktop, starting at sign-in, the `hull` command, restart and quit |
 | Updates and about | Updates, and the settings file |
 
 - **Search** (the field at the top, Ctrl+F, or just type) finds every setting, item, theme and shortcut, with its control
@@ -182,6 +193,9 @@ The Settings window has eleven pages:
 - A **small mark** says a setting was changed; click it to put that one back. **Reset page** puts the page back (pinned
   apps stay). **Undo** (Ctrl+Z) takes back the last change made in the window, and nothing that changed elsewhere since.
 - What needs a new start says so once, in a **bar along the bottom** with "Restart now".
+- **The window** snaps as any other: dragged to a side it takes that half, to the top it is maximized or goes to one of the
+  snap layouts, and Win+arrows and Win+Z move it too. It fills its place to the corners; where that is small, everything in
+  it is drawn smaller. Dragged away by its header it has its earlier size again. It always opens with its own size.
 - **Keys**: Tab and the arrows go through everything, Space or Enter presses, left and right change a choice or a slider,
   Delete puts a setting back (or takes an item off), Ctrl+left and right move an item in the picture, Ctrl+Tab or
   Ctrl+1 to 9 change the page, Esc leaves the search, then the window.
@@ -259,6 +273,8 @@ the theme's corners too.
   minimizes it or starts it, a right click opens its menu, resting on one shows its windows, and a tile can be dragged
   to a new place among them. They do not grow under the pointer there, and files cannot be dropped on them. Taken off
   (`hull items remove apps`), they are back in the middle of the dock.
+- A window that is **minimized** flies to its app's tile, and comes back from it, with the dock at any edge. (Beside
+  Explorer, its hidden taskbar would have it fly to the middle of the screen's bottom.)
 - A dock or bar with **nothing on it** is hidden, and Settings says so. It comes out while something is dragged, with a
   place to drop it.
 - A dock or bar stays out while a panel opened from it is open. Every panel opens the same distance (10 px) from the dock
@@ -276,7 +292,7 @@ Nothing is read or asked for an item that is nowhere. Each opens its own page, b
 
 | Item | What it tells |
 |---|---|
-| Processor, Memory, Disk space, Network | Read every two seconds while one of them shows (disks every half minute). The page has a graph of two minutes and every disk |
+| Processor, Memory, Disk space, Network | Read every two seconds while one of them shows (disks every half minute). The page has a graph of two minutes and every disk, the processor's speed in GHz and how much memory is free. Rest on an item for the same: "12%, 3.42 GHz", "10.0 GB of 16.0 GB" and "6.0 GB free" |
 | Weather | From [Open-Meteo](https://open-meteo.com/), every half hour, once you name a town (Settings, or `weather Lisbon` in the search). It is told the place and nothing else |
 | Timer | `timer 25 tea` in the search, `hull timer 25 tea`, or its page. It goes on while the PC sleeps and while Hull starts again |
 | To-do list | `+ send the invoice` in the search. The pencil, a right click or F2 changes one where it stands. Kept in `%LOCALAPPDATA%\Hull\plans.json` |
@@ -299,11 +315,11 @@ each can be switched off (Settings > Island). It can sit on the dock too: drag i
 
 ## AI plan limits and coding agents
 
-Claude Code and Codex tell Hull themselves; it reads no key.
+Claude Code, Codex and Antigravity tell Hull themselves; it reads no key.
 
 The limits are asked for anew each time their panel or their page in Settings opens, and by the button in the panel.
 Claude Code answers that itself, signed in as it is, without a model: nothing of the plan is used. Codex cannot be
-asked this way; what it last wrote is read again.
+asked this way; what it last wrote is read again. Nor is Antigravity: its limits are those that came with its last answer.
 
 Accounts are added and removed in Settings, under **AI limits**. Each shows its company's logo, how its email address begins
 (the eye in the panel shows all of it) and its plan.
@@ -314,6 +330,9 @@ Accounts are added and removed in Settings, under **AI limits**. Each shows its 
   `~/.claude/settings.json`, changes nothing else there, and keeps the file as it was beside it
   (`settings.json.before-hull`). From then on its limits also come with each of its answers. A
   status line of your own is left alone: copy Hull's there and put it in yourself. **Remove** takes Hull's line out again.
+- **Antigravity** gives them to the status line of its command line tool, `agy`; its app alone does not tell them. **Connect**
+  adds Hull's line to `~/.gemini/antigravity-cli/settings.json`, below the line Antigravity has itself, and is otherwise as for
+  Claude Code. Each group of models has limits of its own, such as "Gemini 5 h" and "Gemini 7 d".
 - **More than one account**: after you sign in to another one with `/login`, Hull keeps the limits of both, each as they
   were last told. Accounts with a folder each (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) are found beside the first, as
   `~/.claude-work` is, or chosen with **Choose folder**.
@@ -555,8 +574,8 @@ saved clipboard entries come back. `--shots <folder> use-settings` tries the Set
 `hull selftest <part>` drives a part with real Windows input or real programs, checks the result and puts everything back.
 
 Your own Hull is safe from them. They work on a copy of your settings, and what they keep goes with them. Most run beside the
-Hull that is running; `tray`, `keys`, `takeover`, `panels`, `banner` and `notes` need what only one Hull can have, so it stops for
-them and Windows' own taskbar shows meanwhile. It starts again when the test ends, also when the test is cut off.
+Hull that is running; `tray`, `keys`, `takeover`, `panels`, `banner`, `notes`, `settings`, `dock`, `edges` and `in-the-way` need what only one Hull can have, so it
+stops for them and Windows' own taskbar shows meanwhile. It starts again when the test ends, also when the test is cut off.
 
 | Command | What it proves |
 |---|---|
@@ -568,12 +587,17 @@ them and Windows' own taskbar shows meanwhile. It starts again when the test end
 | `hull selftest banner` | A notification posted through Windows shows in a pop-up with its app's logo (the test removes it again) |
 | `hull selftest notes` | A click on a notification (pop-up, panel) brings its app to the front, whether it has to start, is behind another window or minimized, for a desktop and a Store app; a right click on a screenshot's brings up Snipping Tool (Character Map, Calculator and Snipping Tool must be closed) |
 | `hull selftest glass` | A layer of glass is under the dock, the top bar and Settings, at their place and right under them, comes along to the front and goes with them |
-| `hull selftest fullscreen` | Under a window that covers the screen as games do, the dock, the bar and the island hide, stay hidden when they are placed again, and come back; an ordinary maximized window hides none; an auto-hidden bar that was out is away after it. Covers the screen for some seconds at a time |
-| `hull selftest dock` | With the real mouse: a click on an app's tile minimizes its window and the next brings it back, also with two windows; a preview stays while the pointer is on it and shows its window; a desktop and a Store app open in front, from a pin and from search (Character Map and Calculator must be closed) |
+| `hull selftest fullscreen` | Under a window that covers the screen as games do, the dock, the bar and the island hide, stay hidden when they are placed again, and come back; an ordinary maximized window hides none; an auto-hidden bar that was out is away after it. As beside other screens, a hidden bar stays inside its own and leaves the edge free. Covers the screen for some seconds at a time |
+| `hull selftest settings` | With the real mouse and keys: Settings dragged to the left, the right and the top, onto a place of Hull's layouts, and with Win+arrows: it is where any window would be, drawn to its corners, and has its own size again when it is dragged away |
+| `hull selftest dock` | With the real mouse: a click on an app's tile minimizes its window and the next brings it back, also with two windows, each with a tile of its own if you ask for that, and also on the outermost pixels of the screen, on all four edges and in both shapes (the dock goes round the screen for half a minute); the processor and the memory, one above the other, open their own; a preview stays while the pointer is on it and shows its window; a desktop and a Store app open in front, from a pin and from search (Character Map and Calculator must be closed) |
+| `hull selftest edges` | With the real mouse: the dock, hidden until its edge is touched, comes out in the corners, beside them and in the middle, also when another program has a window above all others there; out, its items are clicked on the last row of the screen; under a full-screen window it stays away |
+| `hull selftest in-the-way` | With a real window, moved about: the dock and the bar that hide only while a window is in their way hide for one that is moved there, maximized or brought back, and are out again when it is moved off, minimized or closed; the edge brings them out over it; with full screen, and with the dock on the left. Your other windows are minimized meanwhile |
 | `hull selftest shelf` | With the real mouse: files, and things that are no files yet, dragged from another program onto the shelf, also with the dock hidden, and all of them out again; nothing comes out when it is off |
 | `hull selftest picker` | With the real mouse: the pointer is the dropper, the glass is really seen over everything and zooms, colours picked to the pixel with either button, several kept with Shift, the preferred value and the others copied, Esc stops it (copying is tried only when the clipboard holds plain text, which is put back) |
 | `hull selftest swipes` | Swipes of three and four fingers, from the moment Hull has understood them: the switcher held open and picked from, Task View, the desktop and back, the desktops; Windows' own actions for them are set aside in Explorer and put back |
-| `hull selftest desktops` | A window of another program and its dialog are taken to the next desktop and back, and to none that is not there; maximized, with the shortcut's keys still held, and asked back on the way; one left hidden by a Hull that died is shown again. Takes nothing over; needs two desktops, and changes between them for some seconds |
+| `hull selftest items` | Scrolling over the volume on the bar, on the dock and in the control centre turns it, and the other way round when that is set; the battery as an item has its place in both sizes (none without a battery), says what Windows does, and opens and closes the control centre; the processor's speed is read while its page or its item shows, and not before. Presses no key and moves no pointer; the volume goes up and down by 5% and is put back. Takes nothing over, about a minute |
+| `hull selftest desktops [--five]` | A window of another program and its dialog are taken to the next desktop and back, and to none that is not there; maximized, with the shortcut's keys still held, and asked back on the way; one left hidden by a Hull that died is shown again. One step and several at once end where asked, and how long each takes is said; `--five` opens what is missing of five desktops for that, and closes it again. Takes nothing over; needs two desktops, and changes between them for about half a minute (with `--five`, a minute) |
+| `hull selftest desktop-menu` | With the real mouse: a right click on the empty desktop opens Hull's menu alone; "Show more options", Shift, a file or folder (when one shows) and the setting switched off open Windows'; how long each takes to be there. Minimizes every window for about half a minute and brings them back; changes no files |
 | `hull selftest frames` | One frame of the dock, the control centre, search, Settings and a window preview, and the pointer going to another window in Task View, is drawn and handed over within 8.3 ms, the time between two refreshes at 120 Hz (on mains power; battery saver takes the processor down to a part of its speed). Takes nothing over, about 20 s |
 | `hull selftest commands` | The search palette's commands do what they say, run by name with Enter (not those that would cut the PC off; sleep and shut down up to where Windows would be told) |
 | `hull selftest panels` | With 14 sample notifications: Win+N opens the panel, the wheel scrolls it, Clear all empties it (Windows' real list is not touched); Win+A and Esc open and close the control centre; Settings opens, is listed as an app, and closes |
@@ -628,6 +652,13 @@ follows `corners` like everything else.
 `[topbar] reserve` and `[dock] reserve` (default true): windows stop at the bar or dock; false, they float over windows.
 Auto-hidden, neither takes space.
 
+`[dock] hide_for_windows` and `[topbar] hide_for_windows` (with `auto_hide`; Settings: "Only while a window is in its
+way"): the dock or bar stays out as long as no window lies where it is, and slides away when one is moved or opened
+there, is maximized, or fills the screen. It comes back when that window is moved off, minimized or closed, and the
+edge of the screen brings it back as before. The windows that count are those on the dock (not minimized, on this
+desktop), by what is seen of them. Windows says when the one in front moves; for the rest Hull looks once a second. With a
+dock or bar on every screen they still come and go together: the screen the pointer is on decides.
+
 ## Pop-ups
 
 Volume, brightness and Hull's confirmations show in a pill of their own a little apart from the bar (or the dock,
@@ -640,13 +671,29 @@ bar, the island or the dock, also while these are hidden or windows may lie unde
 - **One tile per app.** Its windows are in the preview and at the top of its menu. A click minimizes the app's window
   when it is in front, and brings the one used last forward when none is. Win+1…9 and 0 go through them.
   A browser's profiles share its tile; a site installed as an app has its own.
+- **A tile for every window** (`[dock] separate_windows`, off by default; Settings > Layout > *A tile for every window*):
+  an app's windows have a tile each, side by side, where its one tile would be; a pinned app's are in its pin's place. The
+  preview, the menu (which says the window's title), a click and the amber light are about that window alone. Tiles have
+  no titles: rest on one to see which it is. They shrink when there are many. Win+1…9 and 0 still count apps and go
+  through an app's windows, as on Windows' taskbar. Drag a tile among its app's others to order them; dragged further,
+  they all go. Hidden minimized windows have no tile then: Alt+Tab, Task View or their app's pin brings them back.
+- **Push the pointer against the screen's edge** and click: what is in line with it is pressed, whether a tile, the start button,
+  the shelf or an item, in both shapes. A right click, dragging and resting work there too. Between two islands you still
+  reach the window below.
 - **Window previews** (`[dock] previews`): rest on a tile for a quarter of a second and the window's live picture rises
   above it; the next tile's shows at once. With the pointer on a picture, it is lit and its window shows at full size
   where it is, until the pointer leaves. Click it to go to the window, × or a middle click closes it. Drag a picture off the
   card and its window moves to where you let go, on another screen too; Esc gives up.
 - **An app that wants your attention** (`[dock] attention`) has its tile lit in amber until you go to it.
 - **The battery** (the bar's and the dock's button, the control centre) is green while plugged in, with a bolt while it
-  charges; on battery it is white above 20%, yellow from 20% to 10% and red below.
+  charges; on battery it is white above 20%, yellow from 20% to 10% and red below. Rest on it to read how long it lasts:
+  "Battery 62%", and "3 h 10 min left" below it. The control centre says it too, at its foot and in its battery control when
+  that is medium. It is Windows' own reckoning: while Windows has none, as just after unplugging, nothing is said.
+  It can be an item of its own too, anywhere on the bar and the dock (Settings > Layout, or dragged out of the control
+  centre): small is its picture, medium has the percentage. A click opens the control centre. On a PC without a battery
+  it is not offered and takes no room.
+- **Rest on the volume** (the bar's and the dock's) to read how loud it is and, below that, where it plays: "Volume 40%",
+  "Headphones (Realtek(R) Audio)". It is the name Windows gives the output, so you see whether your headphones are used.
 - **What you start opens in front**, with the keyboard, also when it takes a while (up to 20 seconds). If you go to
   another window meanwhile, that one stays in front.
 - **Preview minimized windows** (`[dock] preview_minimized`, off by default): they show their last picture in the dock's
@@ -655,6 +702,11 @@ bar, the island or the dock, also while these are hidden or windows may lie unde
   neighbours aside.
 - **Hide minimized windows** (`[dock] hide_minimized`, off by default): the dock leaves them out. Alt+Tab and Task View
   still have them, and so does the menu of their app's tile. A click on a pinned app brings its minimized window back.
+- **Two rows of small items** (`[dock] two_rows`, off by default; Settings > Layout): the dock stays as high as it is, and
+  what is on it takes less of its length. Tray icons are smaller and in two rows (side by side on a side edge). On a dock
+  along the top or bottom the processor stands above the memory, or the other way round, where the two are next to each
+  other: a small picture and the number each, whatever size they have otherwise. Clicks, tips and dragging work in both
+  rows. Small tiles have no room for two rows, nor has the top bar: there everything stays in one.
 - **Drag a tile** to reorder. **Drag files onto a tile**: held there a moment, its window comes forward; dropped, the
   files open in that app. A hidden dock comes out when something is dragged to its edge.
 
@@ -743,6 +795,9 @@ bar, the island or the dock, also while these are hidden or windows may lie unde
   control centre's toggles) go on the bar or the dock (see "Where things go"). Drag them along the bar or the dock to order them, from one to the other, or well away (half
   an inch or more) to take them off. Settings > Layout does the same in a picture. On the dock the clock shows
   the time over the date. The wheel over a volume or brightness item turns it.
+- **Scrolling turns volume and brightness the wrong way for you?** Turn on "Reverse scrolling for volume and brightness"
+  (Settings > Control centre, or `[scroll] reverse_levels`). It counts on the bar, on the dock and for every volume and
+  brightness in the control centre. Lists, pages and the place in what plays scroll as they did.
 - **The control centre's controls**: the pencil at its foot (or Settings > Control centre > Arrange) lets you
   arrange them. Hidden controls wait in a panel of their own beside the control centre: drag one across to show it, or
   back to hide it, or click its "+" or "−". Drag within the control centre to order them. The panel opens on whichever side
@@ -750,6 +805,22 @@ bar, the island or the dock, also while these are hidden or windows may lie unde
   out onto the bar or the dock stays in the control centre too. A control on the bar dragged into the control
   centre leaves the bar. Round toggles go four to a row, wide ones two to a row, sliders and the rest across. Each is
   saved to `[control_centre] controls`, and `[dock] left` / `right` hold the dock's ends.
+
+## A menu of Hull's own on the desktop
+
+Off at first; Settings > System > "Hull's menu on the desktop" (`[desktop] menu`) switches it on. A right click on an empty part
+of the desktop then opens a short menu that is there at once: New folder, Paste (while files are on the clipboard), Display
+settings, Personalise, Hull settings.
+
+- **Windows' full menu**, with what other programs add to it, is the last row, "Show more options". Shift with the right click
+  opens it straight away.
+- **Files and folders** on the desktop keep Windows' menu, and so does the menu key. So does a click right after the pointer
+  has come to the desktop or an icon was moved: Hull takes a click only once it knows where the icons are (a moment), and leaves
+  Windows any it is not sure of.
+- **New folder** has Explorer ask for its name, as Windows' own does, but the folder goes to the next free place, not to the
+  pointer. **Paste** is for files; Windows asks and shows the progress.
+- While it is on, Hull hears the mouse (a hook that only looks at right clicks, and at whether the pointer is on the desktop).
+  Off, or once Hull has ended, however it ended, there is none, and the desktop is as it always was.
 
 ## Windows' volume and brightness pop-up
 
@@ -772,12 +843,14 @@ Written, not yet tried on a second screen (this machine has one).
 
 - **Every screen** (`[dock] all_monitors`, `[topbar] all_monitors`, off by default): a dock at the bottom and a bar at
   the top of each screen. Screens that come or go are followed.
-- **Which windows** (`[dock] windows`: `all` or `here`): each dock shows every window, or only those on its screen.
+- **Which windows** (`[dock] windows`: `all` or `here`): each dock shows every window, or only those on its screen. A
+  window taken to another screen (dragged, with Win+Shift+arrows, or by its preview) changes docks at once.
 - The island and the pop-ups stay on the main screen. The other screens' bars show the date and time
   in its place.
 - The control centre, notifications and the launcher open on the screen whose bar or dock you used, or else the one
   under the pointer.
-- A full-screen app hides only its own screen's bars. Auto-hide wakes from the edge of each screen.
+- A full-screen app hides only its own screen's bars. Auto-hide wakes from the edge of each screen. A bar
+  that is hidden, or on its way, is never seen on the screen beyond that edge.
 
 ## Idle, and if Hull dies
 

@@ -1339,6 +1339,9 @@ pub struct Surface {
     grounds: Vec<Ground>,
     /// Where on the screen it was handed over last, and how much of it is seen.
     shown: Option<(i32, i32, f32)>,
+    /// The screen it is cut off at (see `screens::keep_on`), and the corner of the picture that is seen then.
+    within: Option<RECT>,
+    from: (i32, i32),
 }
 
 impl Surface {
@@ -1358,7 +1361,14 @@ impl Surface {
             drew: std::time::Instant::now(),
             grounds: Vec::new(),
             shown: None,
+            within: None,
+            from: (0, 0),
         }
+    }
+
+    /// From the next `present` on, nothing of it is seen outside `screen` (None: it may be anywhere).
+    pub fn keep_on(&mut self, screen: Option<RECT>) {
+        self.within = screen;
     }
 
     pub fn set_zoom(&mut self, zoom: f32) {
@@ -1411,6 +1421,7 @@ impl Surface {
         Brushes::with(|b| b.bitmaps.closed(self.hwnd.0 as isize));
         LAID.with(|l| l.borrow_mut().clear());
         self.let_go();
+        super::gdi::forget_soon(self.hwnd);
     }
 
     /// Lets go of the picture alone. What Windows was handed stays on the screen.
@@ -1516,14 +1527,22 @@ impl Surface {
             return;
         }
         self.shown = Some((x, y, alpha));
+        super::gdi::needed(self.hwnd);
         self.hand(None);
     }
 
     /// Hands the picture over where it is, or only the pixels in `part`: Windows has the rest.
     fn hand(&mut self, part: Option<RECT>) {
         let Some((x, y, alpha)) = self.shown else { return };
+        let kept = self.within.map(|s| super::screens::keep_on(RECT { left: x, top: y, right: x + self.w, bottom: y + self.h }, s));
+        let (at, size, from, alpha) = match kept {
+            Some(k) => (POINT { x: k.window.left, y: k.window.top }, SIZE { cx: k.window.right - k.window.left, cy: k.window.bottom - k.window.top }, POINT { x: k.from.0, y: k.from.1 }, if k.seen { alpha } else { 0.0 }),
+            None => (POINT { x, y }, SIZE { cx: self.w, cy: self.h }, POINT::default(), alpha),
+        };
+        self.from = (from.x, from.y);
+        // All of it is new where another part of it is seen.
+        let part = part.filter(|_| kept.is_none());
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let (at, size, from) = (POINT { x, y }, SIZE { cx: self.w, cy: self.h }, POINT::default());
         let how = UPDATELAYEREDWINDOWINFO {
             cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
             pptDst: &at,
@@ -1538,7 +1557,12 @@ impl Surface {
         unsafe {
             let _ = UpdateLayeredWindowIndirect(self.hwnd, &how);
         }
-        super::glass::follow(self.hwnd, &self.grounds, alpha.clamp(0.0, 1.0));
+        if from == POINT::default() {
+            super::glass::follow(self.hwnd, &self.grounds, alpha.clamp(0.0, 1.0));
+        } else {
+            let there: Vec<Ground> = self.grounds.iter().map(|g| Ground { x: g.x - from.x as f32, y: g.y - from.y as f32, ..*g }).collect();
+            super::glass::follow(self.hwnd, &there, alpha.clamp(0.0, 1.0));
+        }
         if super::film::on() {
             super::film::drew(self.hwnd, x, y, alpha);
         }
@@ -1561,6 +1585,11 @@ impl Surface {
         if super::film::on() {
             super::film::drew(self.hwnd, x, y, alpha);
         }
+    }
+
+    /// Mouse pixels to DIPs of the picture, also while only a part of it is seen (see `keep_on`).
+    pub fn spot(&self, x: i32, y: i32) -> (f32, f32) {
+        self.dip(x + self.from.0, y + self.from.1)
     }
 
     /// Mouse pixels to DIPs.
@@ -1986,7 +2015,7 @@ impl Canvas<'_> {
     }
 
     /// The same where only a few DIPs around it are the window's own: a shadow that ends within them, the same on every side
-    /// (the dock along the top or a side).
+    /// (the colour picker's labels).
     pub fn panel_close(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         for i in 1..=3 {
             let g = i as f32;
@@ -2085,7 +2114,8 @@ impl Canvas<'_> {
         }();
     }
 
-    fn panel_bare(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    /// A panel without a shadow (the dock, the top bar).
+    pub fn panel_bare(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         self.ground(x, y, w, h, r);
         self.rim(x, y, w, h, r);
     }
@@ -2661,7 +2691,7 @@ pub fn show(hwnd: HWND, topmost: bool, activate: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -2788,7 +2818,7 @@ mod tests {
     }
 
     /// The look is one for all tests: held by the one that changes it, and by those it would disturb.
-    static LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub static LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Every kind of text, on a panel with its shadow.
     fn some_of_all(c: &mut Canvas) {
@@ -2805,7 +2835,12 @@ mod tests {
         c.shadow(200.0, 110.0, 60.0, 30.0, round::ROW, 0.8);
     }
 
-    /// The pixels `f` draws at `scale`, on a target of its own. What was kept from before is used where `kept` has it.
+    /// The same with nothing kept, for the tests of what is drawn elsewhere.
+    pub fn pixels(scale: f32, f: impl FnOnce(&mut Canvas)) -> Vec<u8> {
+        drawn(scale, &mut None, f)
+    }
+
+    /// The pixels `f` draws at `scale` (360 by 250 DIPs), on a target of its own. What was kept from before is used where `kept` has it.
     fn drawn(scale: f32, kept: &mut Option<Brushes>, f: impl FnOnce(&mut Canvas)) -> Vec<u8> {
         unsafe {
             // The factory for pictures needs it, and each test has a thread of its own.

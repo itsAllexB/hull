@@ -54,6 +54,7 @@ pub fn on_power(wparam: usize, lparam: LPARAM) -> Option<bool> {
     }
     crate::log!("screen {}", if off { "off: drawing paused" } else { "on" });
     if off {
+        super::gdi::forget_pictures(true);
         trim_now();
     }
     Some(!off)
@@ -72,6 +73,7 @@ pub fn tick() {
             a.topbar.views.iter_mut().for_each(|v| v.surf.rest_when_still());
             a.island.rest_when_still();
         });
+        super::gdi::forget_pictures(false);
     }
     let n = TRIM_IN.load(Ordering::Relaxed);
     if n > 0 {

@@ -256,7 +256,7 @@ fn dress() {
             wifi: Some(on(s.wifi)),
             bluetooth: Some(on(s.bluetooth)),
             network: s.wifi.then(|| Network { name: "Studio".into(), internet: true, wifi: true }),
-            battery: Some(Battery { percent: Some(84), charging: false, on_ac: false }),
+            battery: Some(Battery { percent: Some(84), charging: false, on_ac: false, left: None }),
             dark: s.dark,
         };
         a.taskbar.status = Some(snap.clone());

@@ -1,6 +1,6 @@
 [package]
 name = "hull"
-version = "3.1.0"
+version = "3.2.0"
 edition = "2024"
 default-run = "hull"
 description = "A Windows shell in Rust: dock, top bar, search, control centre, notifications"
@@ -23,6 +23,8 @@ windows = { version = "0.101", features = [
     "Win32_NetworkManagement_Ndis",
     # How much goes over the network.
     "Win32_NetworkManagement_IpHelper",
+    # How fast the processor runs.
+    "Win32_System_Performance",
     # Updates: asking GitHub, and the checksum of what comes.
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",

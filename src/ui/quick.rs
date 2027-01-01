@@ -37,6 +37,14 @@ pub struct Snapshot {
     pub dark: bool,
 }
 
+impl Snapshot {
+    /// All but how long the battery lasts is the same. Pure.
+    pub fn looks_as(&self, other: &Snapshot) -> bool {
+        let of = |s: &Snapshot| Snapshot { battery: s.battery.map(|b| sys::status::Battery { left: None, ..b }), ..s.clone() };
+        of(self) == of(other)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     /// A control's own press, by its id.
@@ -412,10 +420,11 @@ pub fn refresh_async() {
     // Windows tells of the brightness by itself once it is known; asking takes WMI tens of milliseconds.
     let known = sys::brightness::followed() && with_app(|a| a.taskbar.brightness.is_some()).unwrap_or(false);
     spawn("hull-status", move || {
+        let (wifi, bluetooth) = sys::status::radios();
         let snap = Snapshot {
             brightness: if known { None } else { sys::brightness::get() },
-            wifi: Some(sys::status::wifi()),
-            bluetooth: Some(sys::status::bluetooth()),
+            wifi: Some(wifi),
+            bluetooth: Some(bluetooth),
             network: sys::status::network(),
             battery: sys::status::battery(),
             dark: sys::status::dark_mode(),
@@ -426,6 +435,83 @@ pub fn refresh_async() {
         ui_call(move || set_mic(mic));
     });
     refresh_media();
+}
+
+/// Whether Windows tells of the radios and the network, and whether it told of something since they were read last.
+static STATUS_TOLD: AtomicBool = AtomicBool::new(false);
+static STATUS_NEWS: AtomicBool = AtomicBool::new(false);
+
+/// The radios and the network are read when Windows says that they changed. Again when a device came or went: it may have been
+/// a radio.
+pub fn follow_status() {
+    static SOON: AtomicBool = AtomicBool::new(false);
+    if super::shots::active() || SOON.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn("hull-status-follow", || {
+        // One plug is many changes.
+        if STATUS_TOLD.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        SOON.store(false, Ordering::SeqCst);
+        let on = sys::status::follow(status_heard);
+        if STATUS_TOLD.swap(on, Ordering::Relaxed) {
+            status_heard();
+        } else {
+            post_mail(Mail::Log(format!("radios and network: {}", if on { "Windows tells of them" } else { "asked twice a minute" })));
+        }
+    });
+}
+
+/// Several things change together: they are read once they are through.
+fn status_heard() {
+    static SOON: AtomicBool = AtomicBool::new(false);
+    if SOON.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn("hull-status-heard", || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        SOON.store(false, Ordering::SeqCst);
+        STATUS_NEWS.store(true, Ordering::Relaxed);
+        ui_call(refresh_async);
+    });
+}
+
+/// Twice a minute (`n`: how many times so far): the status is read again where Windows does not tell of it, while the panel
+/// shows it, and once more after a change, which may not have been through. Else every five minutes, to be sure.
+pub fn status_tick(n: u32) {
+    let battery = sys::status::battery();
+    let (open, bright) = with_app(|a| {
+        let mut new = false;
+        for s in [&mut a.taskbar.status, &mut a.quick.snapshot].into_iter().flatten() {
+            let was = s.clone();
+            s.battery = battery;
+            new |= !was.looks_as(s);
+        }
+        if new {
+            redraw(a);
+        }
+        (a.quick.pres.open, a.taskbar.brightness.is_some())
+    })
+    .unwrap_or_default();
+    let told = STATUS_TOLD.load(Ordering::Relaxed) && (sys::brightness::followed() || !bright);
+    if STATUS_NEWS.swap(false, Ordering::Relaxed) || open || !told || n % 10 == 9 {
+        refresh_async();
+    }
+}
+
+/// Windows' look changed: between light and dark, maybe.
+pub fn look_changed() {
+    let dark = sys::status::dark_mode();
+    with_app(|a| {
+        let mut new = false;
+        for s in [&mut a.taskbar.status, &mut a.quick.snapshot].into_iter().flatten() {
+            new |= std::mem::replace(&mut s.dark, dark) != dark;
+        }
+        if new {
+            redraw(a);
+        }
+    });
 }
 
 fn set_mic(mic: Option<bool>) {
@@ -1977,6 +2063,12 @@ fn tip(on: Act) -> Option<super::tips::Tip> {
     Some(super::tips::Tip { text: text.into(), command, at: super::tips::above(at) })
 }
 
+/// How far scrolling by `delta` moves a slider: a volume or a brightness goes the way the settings say, the place in what plays
+/// always the same way. Pure.
+fn turned(which: Act, delta: i32, c: &config::Config) -> i32 {
+    if which == Act::Seek { delta } else { c.turn(delta) }
+}
+
 /// The wheel or two fingers over the panel: a slider, a page's list, or the pages.
 fn on_wheel(hwnd: HWND, sideways: bool, delta: i32, x: i32, y: i32) {
     let hit = hit_at(x, y).map(|h| h.0);
@@ -1985,6 +2077,7 @@ fn on_wheel(hwnd: HWND, sideways: bool, delta: i32, x: i32, y: i32) {
     let notch = delta % 120 == 0;
     if let Some(which) = hit.filter(|h| !sideways && !busy && slides(*h)) {
         // 5 a notch; two fingers move it as finely as they move.
+        let delta = turned(which, delta, &config::get());
         let cur = level_of(which);
         let mut next = cur + delta as f32 / 120.0 * 0.05;
         if notch {
@@ -2381,7 +2474,7 @@ fn view_of(a: &App) -> View {
         limit_emails: config::get().limit_emails,
         limits_busy: a.extras.limits_busy,
         update: super::update::offer().filter(|_| !q.editing),
-        limit_waits: a.extras.places.iter().any(|p| p.tool == sys::limits::Tool::Claude && p.link == sys::limits::Link::Ours),
+        limit_waits: a.extras.places.iter().find(|p| p.tool != sys::limits::Tool::Codex && p.link == sys::limits::Link::Ours).map(|p| p.tool),
     }
 }
 
@@ -3122,6 +3215,17 @@ pub fn shot_scanning(on: bool) {
     });
 }
 
+/// Its window, and the middle of the volume's slider on the screen, while that shows (`selftest items`).
+pub fn volume_at() -> Option<(HWND, (i32, i32))> {
+    with_app(|a| {
+        let q = &a.quick;
+        let (r, _) = q.hits.iter().find(|h| h.1 == Act::Volume).filter(|_| q.pres.open)?;
+        let s = q.surf.scale;
+        Some((q.hwnd, (q.origin.0 + (r.cx() * s) as i32, q.origin.1 + (r.cy() * s) as i32)))
+    })
+    .flatten()
+}
+
 /// Draws it at once (`selftest frames`).
 pub fn draw_now() {
     with_app(render);
@@ -3130,6 +3234,22 @@ pub fn draw_now() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_left_alone_draws_nothing_again() {
+        let of = |percent, left| Snapshot { battery: Some(sys::status::Battery { percent: Some(percent), charging: false, on_ac: false, left }), ..Default::default() };
+        assert!(of(62, Some(190)).looks_as(&of(62, Some(184))) && of(62, Some(190)) != of(62, Some(184)));
+        assert!(!of(62, Some(190)).looks_as(&of(61, Some(190))));
+    }
+
+    #[test]
+    fn only_levels_scroll_the_other_way() {
+        let (mut c, all) = (config::Config::default(), [Act::Volume, Act::Bright, Act::AppVol(0), Act::Screen(0)]);
+        assert!(all.iter().all(|a| turned(*a, 120, &c) == 120));
+        c.reverse_levels = true;
+        assert!(all.iter().all(|a| turned(*a, 120, &c) == -120 && turned(*a, -3, &c) == 3));
+        assert_eq!(turned(Act::Seek, 120, &c), 120, "the place in what plays is no level");
+    }
 
     #[test]
     fn a_push_turns_one_page() {

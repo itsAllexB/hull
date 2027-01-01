@@ -63,6 +63,10 @@ fn zone_bits(c: &Config, z: usize) -> Vec<Bit> {
     let n = c.zone(z).len();
     let mut v = Vec::new();
     for i in 0..n {
+        // Switched off, the start button is nowhere.
+        if c.start_button == "none" && c.zone(z)[i] == "start" {
+            continue;
+        }
         v.push(Bit::Gap(z, i));
         v.push(Bit::Tile(Part::Item(z, i)));
     }
@@ -157,7 +161,7 @@ pub fn picture(c: &Config, frame: R) -> Picture {
     };
     let mut main = zone_bits(c, 3);
     // Beside the apps, unless it is one of the items.
-    if c.start_button != "none" && c.zone_of("start").is_none() {
+    if c.start_by_apps() {
         main.push(Bit::Tile(Part::Start));
     }
     if c.apps_in_dock() {
@@ -213,6 +217,19 @@ mod tests {
         assert!(c.dock_is_empty());
         c.place_item("start", None);
         assert!(!c.dock_is_empty(), "back beside where the apps would be");
+        // Switched off, it is no item either: a bar or a dock with nothing else on it is empty.
+        for z in 0..crate::ui::config::ZONE_COUNT {
+            let mut c = Config { start_button: "none".into(), dock_apps: false, ..Config::default() };
+            for i in crate::ui::config::BAR_ITEMS {
+                c.place_item(i.0, None);
+            }
+            c.place_item("start", Some((z, 0)));
+            assert!(c.bar_is_empty() && c.dock_is_empty(), "zone {z}");
+            let p = picture(&c, F);
+            assert!(p.bar.tiles.is_empty() && p.dock.tiles.is_empty(), "zone {z}");
+            c.start_button = "windows".into();
+            assert_eq!((c.bar_is_empty(), c.dock_is_empty()), (z > 2, z <= 2), "zone {z}");
+        }
     }
 
     #[test]

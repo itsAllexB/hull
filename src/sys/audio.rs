@@ -87,6 +87,7 @@ pub fn toggle_mute() -> Option<Volume> {
 
 // --- Following changes (for the OSD) ------------------------------------------------------------------------------------
 
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -165,12 +166,19 @@ impl IMMNotificationClient_Impl for Outputs_Impl {
         Ok(())
     }
 
-    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, key: &PROPERTYKEY) -> windows::core::Result<()> {
+        // Some drivers keep one output and give it another name when headphones are plugged in.
+        if key.fmtid == PKEY_Device_FriendlyName.fmtid {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(self.hwnd as *mut _)), self.msg, WPARAM(0), LPARAM(0));
+            }
+        }
         Ok(())
     }
 }
 
-/// Posts `msg` to `hwnd` whenever Windows uses another output, or none. From here on this thread keeps the output open.
+/// Posts `msg` to `hwnd` whenever Windows uses another output, or none, or calls one something else. From here on
+/// this thread keeps the output open.
 pub fn follow_output(hwnd: HWND, msg: u32) -> windows::core::Result<()> {
     unsafe {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;

@@ -51,6 +51,11 @@ pub fn accept_test_input(on: bool) {
     ACCEPT_TEST.store(on, Ordering::SeqCst);
 }
 
+/// Whether input sent with this mark is the self-test's own, to be taken for the user's.
+pub fn is_test_input(mark: usize) -> bool {
+    mark == TEST_MARK && ACCEPT_TEST.load(Ordering::Relaxed)
+}
+
 /// What the layer tells the UI thread (as `wParam` kind + `lParam` value of the posted message).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Out {

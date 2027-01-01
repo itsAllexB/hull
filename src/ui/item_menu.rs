@@ -24,7 +24,7 @@ pub fn for_item(item: &str, at: Anchor) {
     let zone = c.zone_of(id);
     let uri = super::quick::settings_uri(id);
     let mut e = Vec::new();
-    if super::quick::Detail::of(id).is_some() || matches!(id, "status" | "clock" | "island" | "bell" | "search" | "desktops" | "event") {
+    if super::quick::Detail::of(id).is_some() || matches!(id, "status" | "battery" | "clock" | "island" | "bell" | "search" | "desktops" | "event") {
         e.push(Entry::item(1, super::topbar::icon_of(id), "Open"));
     }
     if !uri.is_empty() {
@@ -60,7 +60,7 @@ pub fn for_item(item: &str, at: Anchor) {
     };
     menu::open((label.into(), place.into(), Some(Mark::Icon(super::topbar::icon_of(id)))), e, At::Bar(at), move |pick| match pick {
         1 => match id {
-            "status" => super::quick::toggle(),
+            "status" | "battery" => super::quick::toggle(),
             "clock" | "island" | "event" => super::calendar::toggle(),
             "bell" => super::notif::toggle_panel(),
             "search" => super::launcher::toggle(),

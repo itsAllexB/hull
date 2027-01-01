@@ -61,7 +61,8 @@ pub fn is_task(hwnd: HWND) -> bool {
         let has_size = rc.right > rc.left && rc.bottom > rc.top;
         let minimized = IsIconic(hwnd).as_bool();
         let title_empty = GetWindowTextLengthW(hwnd) == 0;
-        is_task_style(visible, is_cloaked(hwnd), !owner.is_invalid(), ex, title_empty, has_size, minimized)
+        // Whether it is cloaked last: the desktop's compositor answers that, and most windows are none by their style.
+        is_task_style(visible, false, !owner.is_invalid(), ex, title_empty, has_size, minimized) && !is_cloaked(hwnd)
     }
 }
 
@@ -263,21 +264,34 @@ pub fn file_icon(path: &str) -> Option<HICON> {
     (r != 0 && !info.hIcon.is_invalid()).then_some(info.hIcon)
 }
 
+/// An empty mouse event: the last input is Hull's, and Windows lets it hand the foreground on.
+fn last_input() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
+    unsafe {
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Brings a window to the front, restoring it when minimized. Windows only lets the process with the last input hand the
 /// foreground on: when it refuses, Hull sends itself an empty mouse event, which makes it that one; failing that, this thread
 /// joins the foreground window's input queue for the moment of the switch. (The other common trick, tapping Alt, opens the
 /// menu bar of some apps.)
+///
+/// Windows (UIPI) refuses the restore for a window of an administrator's program, and for a "run as administrator" question
+/// that waits minimized, but still lets it have the front: it would be there and stay minimized. `SwitchToThisWindow`
+/// restores those too.
 pub fn activate(hwnd: HWND) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        if IsIconic(hwnd).as_bool() && !ShowWindowAsync(hwnd, SW_RESTORE).as_bool() {
+            last_input();
+            SwitchToThisWindow(hwnd, true);
+            return;
         }
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
-        use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
-        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32);
+        last_input();
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }

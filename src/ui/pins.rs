@@ -3,7 +3,8 @@
 //! A pin is a program's path, or a Store app's ID (`Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`), kept in order in
 //! `[dock] pinned`. On the dock an app has one tile, whatever the number of its windows. Each pin keeps its place: it
 //! holds its open windows, and with none its tile starts the app. Apps that are not pinned follow, in the order they were
-//! opened (or dragged to).
+//! opened (or dragged to). With a tile for every window (`[dock] separate_windows`) an app's tiles stand side by side in
+//! the same place.
 
 use crate::sys::apps::{self, Entry, Target};
 use crate::sys::tasks::{self, Picture, Task, in_package};
@@ -36,6 +37,17 @@ pub fn arrange(pins: usize, windows: &[(Option<usize>, Option<String>)]) -> Vec<
     }
     out.extend(apps.into_iter().map(|(_, w)| Slot::Windows(w)));
     out
+}
+
+/// The same with a tile for every window: an app's stay side by side, where its one tile would be. Pure.
+pub fn apart(slots: Vec<Slot>) -> Vec<Slot> {
+    slots
+        .into_iter()
+        .flat_map(|s| match s {
+            Slot::Windows(w) => w.into_iter().map(|i| Slot::Windows(vec![i])).collect(),
+            pin => vec![pin],
+        })
+        .collect()
 }
 
 /// A site installed as an app by a browser, which has the browser's program and an ID of its own. Pure.
@@ -197,6 +209,8 @@ mod tests {
         assert_eq!(arrange(2, &w), vec![Slot::Windows(vec![0, 2]), Slot::Pin(1), Slot::Windows(vec![1, 4]), Slot::Windows(vec![3])]);
         assert_eq!(arrange(0, &[of(None, ""), of(None, "")]), vec![Slot::Windows(vec![0]), Slot::Windows(vec![1])], "not known: apart");
         assert_eq!(arrange(1, &[]), vec![Slot::Pin(0)]);
+        // A tile for every window: each app's together, and a pin without windows still starts its app.
+        assert_eq!(apart(arrange(2, &w)), vec![Slot::Windows(vec![0]), Slot::Windows(vec![2]), Slot::Pin(1), Slot::Windows(vec![1]), Slot::Windows(vec![4]), Slot::Windows(vec![3])]);
     }
 
     #[test]

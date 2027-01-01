@@ -8,7 +8,7 @@
 //! Starting happens on a thread of its own: Windows can take its time over it, and the dock has to answer meanwhile.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FILETIME, HWND};
@@ -26,6 +26,16 @@ const EVERY_MS: u32 = 500;
 /// forward.
 const PATIENCE: Duration = Duration::from_secs(20);
 const AFTER: Duration = Duration::from_secs(3);
+
+/// A window that does not stay in front is brought there again only so soon and so often. Each time is told to Hull as a window
+/// that came to the front, and answering that with the next went on a thousand times a second while another held the front.
+const AGAIN: Duration = Duration::from_millis(250);
+const TRIES: u32 = 12;
+
+/// Whether a window is brought forward (again), after this many times and this long since the last. Pure.
+fn try_it(tries: u32, since: Duration) -> bool {
+    tries == 0 || tries < TRIES && since >= AGAIN
+}
 
 /// What is known of the app that was started.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -71,6 +81,8 @@ struct Opening {
     known: HashSet<isize>,
     /// Seen in front: not touched again.
     came: HashSet<isize>,
+    /// Brought forward: how often, and when last.
+    brought: HashMap<isize, (u32, Instant)>,
 }
 
 thread_local! {
@@ -98,7 +110,7 @@ pub fn start(name: &str, want: Want, f: impl FnOnce() -> Result<(), String> + Se
     let front = sys::tasks::front();
     let known = sys::tasks::list().iter().map(|t| t.hwnd.0 as isize).collect();
     let since = ticks(unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() });
-    OPENING.with(|o| *o.borrow_mut() = Some(Opening { want, until: Instant::now() + PATIENCE, since, front: front.0 as isize, known, came: HashSet::new() }));
+    OPENING.with(|o| *o.borrow_mut() = Some(Opening { want, until: Instant::now() + PATIENCE, since, front: front.0 as isize, known, came: HashSet::new(), brought: HashMap::new() }));
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         if let Some(h) = with_app(|a| a.taskbar.hwnd) {
@@ -226,7 +238,16 @@ fn weigh(flashes: Option<HWND>) {
                 bring = Some(t.hwnd);
             }
         }
-        (bring, Instant::now() > o.until)
+        let now = Instant::now();
+        let bring = bring.filter(|h| {
+            let b = o.brought.entry(h.0 as isize).or_insert((0, now));
+            let go = try_it(b.0, now - b.1);
+            if go {
+                *b = (b.0 + 1, now);
+            }
+            go
+        });
+        (bring, now > o.until)
     });
     if let Some(h) = bring {
         crate::log!("opening: brought to the front");
@@ -246,6 +267,15 @@ mod tests {
         let said = |code: i32| format!("could not open taskmgr.exe: {}", windows::core::Error::from_hresult(windows::core::HRESULT(code)));
         assert!(refused_by_user(&said(0x800704C7u32 as i32)));
         assert!(!refused_by_user(&said(0x80070002u32 as i32)));
+    }
+
+    #[test]
+    fn the_front_is_not_fought_over() {
+        let ms = Duration::from_millis;
+        assert!(try_it(0, ms(0)), "at once the first time");
+        assert!(!try_it(1, ms(2)), "the window it brought forward is no reason for the next");
+        assert!(try_it(1, ms(500)) && try_it(TRIES - 1, ms(500)));
+        assert!(!try_it(TRIES, ms(60_000)), "somebody else wants to be in front");
     }
 
     #[test]

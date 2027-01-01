@@ -70,6 +70,11 @@ pub fn step() {
         with_app(warm);
         return;
     }
+    // Nobody has seen these pictures. Windows takes a moment to let go of them: what is kept is counted with the next step.
+    if i == PANELS.len() {
+        super::gdi::forget_pictures(true);
+        return;
+    }
     with_app(|a| unsafe {
         let _ = KillTimer(Some(a.taskbar.hwnd), TIMER_WARM);
     });

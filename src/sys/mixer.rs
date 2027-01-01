@@ -152,8 +152,19 @@ pub fn default_output() -> Option<String> {
     unsafe { enumerator().ok()?.GetDefaultAudioEndpoint(eRender, eConsole).ok().map(|d| id_of(&d)) }
 }
 
-pub fn outputs() -> windows::core::Result<Vec<Output>> {
+/// What Windows calls a device: "Headphones (Realtek(R) Audio)".
+fn name_of(d: &IMMDevice) -> windows::core::Result<String> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    unsafe { Ok(d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName).map(|v| v.to_string()).unwrap_or_default()) }
+}
+
+/// The name of the output with this id.
+pub fn output_name(id: &str) -> Option<String> {
+    let d = unsafe { enumerator().ok()?.GetDevice(&windows::core::HSTRING::from(id)).ok()? };
+    name_of(&d).ok().filter(|n| !n.is_empty())
+}
+
+pub fn outputs() -> windows::core::Result<Vec<Output>> {
     let mut out = Vec::new();
     unsafe {
         let en = enumerator()?;
@@ -162,7 +173,7 @@ pub fn outputs() -> windows::core::Result<Vec<Output>> {
         for i in 0..all.GetCount()? {
             let d = all.Item(i)?;
             let id = id_of(&d);
-            let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName).map(|v| v.to_string()).unwrap_or_default();
+            let name = name_of(&d)?;
             out.push(Output { current: id == cur, id, name });
         }
     }

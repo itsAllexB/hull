@@ -815,7 +815,7 @@ fn old_names(page: &str) -> &'static str {
         "shortcuts" => "keys keyboard trackpad",
         "island" => "clock timer agents codes screenshots",
         "day" => "weather calendar timer todo appointments extras",
-        "limits" => "claude codex openai anthropic plan usage accounts",
+        "limits" => "claude codex antigravity openai anthropic google gemini plan usage accounts",
         "tools" => "clipboard picker web files",
         "system" => "general startup shell taskbar",
         "about" => "version upgrade hull.toml",

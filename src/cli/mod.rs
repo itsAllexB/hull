@@ -135,7 +135,7 @@ pub const TOPICS: &[Topic] = &[
         name: "limits",
         group: "Do things",
         about: "How much of your AI plans is used",
-        forms: &[("", "every plan Hull knows of"), ("claude", "for Claude Code's status line: reads its limits, prints a line")],
+        forms: &[("", "every plan Hull knows of"), ("claude", "for Claude Code's status line: reads its limits, prints a line"), ("antigravity", "the same for Antigravity's")],
         examples: &["hull limits --json"],
         run: live::limits,
     },

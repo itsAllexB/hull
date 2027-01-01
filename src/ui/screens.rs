@@ -12,7 +12,7 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, RECT};
 
 use super::config::Edge;
-use super::gdi;
+use super::{gdi, with_app};
 
 /// Between a bar (what is drawn of it) and anything opened from it, and between a panel and the screen's edges (DIPs).
 pub const GAP: f32 = 10.0;
@@ -255,6 +255,11 @@ pub fn free_top(s: RECT, scale: f32) -> i32 {
 
 /// Screens came or went, or the settings changed: one dock and bar on each screen that should have them.
 pub fn sync() {
+    // Slid away, the island is not drawn; but beside another screen it waits in another place.
+    with_app(|a| {
+        a.island.away = false;
+        gdi::invalidate(a.island.hwnd);
+    });
     super::taskbar::sync_screens();
     super::topbar::sync_screens();
     if let Some(m) = super::covered() {
@@ -262,6 +267,46 @@ pub fn sync() {
         super::topbar::stay_covered(&m);
     }
     super::autohide::screen_changed();
+}
+
+/// What is seen of a window that slid past an edge of its own screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    /// Where the window goes: never on another screen.
+    pub window: RECT,
+    /// The corner of its picture that is seen there, in pixels.
+    pub from: (i32, i32),
+    /// False: nothing is left of it. The window waits at the edge, one pixel large.
+    pub seen: bool,
+}
+
+/// A window at `frame` cut off at the edges of screen `s`, which it belongs to. Another screen can begin right there, and what
+/// slides past the edge would be seen on it; its scaling can be another one, which would be the window's from then on. Pure.
+pub fn keep_on(frame: RECT, s: RECT) -> Kept {
+    let r = RECT { left: frame.left.max(s.left), top: frame.top.max(s.top), right: frame.right.min(s.right), bottom: frame.bottom.min(s.bottom) };
+    if r.left < r.right && r.top < r.bottom {
+        return Kept { window: r, from: (r.left - frame.left, r.top - frame.top), seen: true };
+    }
+    let (x, y) = (frame.left.clamp(s.left, s.right - 1), frame.top.clamp(s.top, s.bottom - 1));
+    Kept { window: RECT { left: x, top: y, right: x + 1, bottom: y + 1 }, from: (0, 0), seen: false }
+}
+
+/// `selftest fullscreen`: bars that hide are cut off at the screen's edge also where it is the only screen.
+pub static TRYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The screen a bar or dock on `s` must not leave when it slides `off` pixels past its edge. None: it is out, or there is no
+/// other screen it could be seen on.
+pub fn bounds(s: RECT, off: i32) -> Option<RECT> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
+    let several = || unsafe { GetSystemMetrics(SM_CMONITORS) } > 1 && !super::film::on() || TRYING.load(std::sync::atomic::Ordering::Relaxed);
+    (off > 0 && several()).then_some(s)
+}
+
+/// Where the window of a bar on screen `s` goes whose strip is `rest`, with its corner at `at` (see `autohide::Reveal::spot`).
+pub fn put_at(rest: RECT, at: (i32, i32), s: RECT) -> RECT {
+    let frame = RECT { left: at.0, top: at.1, right: at.0 + rest.right - rest.left, bottom: at.1 + rest.bottom - rest.top };
+    let off = (at.0 - rest.left).abs() + (at.1 - rest.top).abs();
+    bounds(s, off).map_or(frame, |s| keep_on(frame, s).window)
 }
 
 /// A bar or dock window was used: a panel it opens goes to its screen.
@@ -284,6 +329,39 @@ pub fn panel_screen() -> RECT {
 #[cfg(test)]
 mod place_tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_bar_is_never_on_another_screen() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let on = |a: &RECT, b: &RECT| a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        // The main screen with others below, above, on its left and right (at other sizes, as another scaling has them); one of
+        // them with its neighbours; and one that begins left of and above the main one.
+        let main = r(0, 0, 1920, 1080);
+        let around = [r(0, 1080, 2560, 2520), r(-200, -1440, 2360, 0), r(-1080, -300, 0, 1620), r(1920, -500, 5760, 1660)];
+        for (own, others) in [(main, &around[..]), (r(-1080, -300, 0, 1620), &[main, r(-3000, 0, -1080, 1080)][..]), (r(-200, -1440, 2360, 0), &[main][..])] {
+            for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+                // 60 DIPs at 100, 150 and 200%.
+                for t in [60, 90, 120] {
+                    let rest = crate::sys::appbar::strip(own, edge, t);
+                    let far = t + t / 15;
+                    for off in 0..=far {
+                        let (x, y) = super::super::topbar::slid(rest, edge, off);
+                        let frame = r(x, y, x + rest.right - rest.left, y + rest.bottom - rest.top);
+                        let k = keep_on(frame, own);
+                        let what = format!("{edge:?} of {own:?}, {off} of {far}: {k:?}");
+                        assert!(others.iter().all(|o| !on(&k.window, o)), "{what}");
+                        assert!(on(&k.window, &own) && crate::ui::gdi::rect(k.window.left.max(own.left), k.window.top.max(own.top), k.window.right.min(own.right), k.window.bottom.min(own.bottom)) == k.window, "{what}");
+                        // What shows is where it would have been, and it is gone once it is all the way out.
+                        assert_eq!(k.seen, off < t, "{what}");
+                        if k.seen {
+                            assert_eq!((k.window.left - k.from.0, k.window.top - k.from.1), (x, y), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(keep_on(crate::sys::appbar::strip(main, Edge::Bottom, 60), main).window, crate::sys::appbar::strip(main, Edge::Bottom, 60), "out, it is whole");
+    }
 
     const S: RECT = RECT { left: 0, top: 0, right: 1800, bottom: 1000 };
 
@@ -318,5 +396,40 @@ mod place_tests {
         assert_eq!(small(Edge::Bottom, 942, 500).place_two(a, b, 10), ((100, 432), (100, 222)));
         // Taller than the room above the dock: kept on the screen.
         assert_eq!(at(885, 950, Edge::Bottom, 942).place(400, 2000, 10).1, 10);
+    }
+
+    /// With real windows, on a desktop of the test's own that nobody sees.
+    #[test]
+    fn a_hidden_bar_lets_the_pointer_through() {
+        use crate::ui::draw::{self, Surface};
+        use windows::Win32::Foundation::{COLORREF, LPARAM, LRESULT, POINT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::{PCWSTR, w};
+        windows::core::link!("user32.dll" "system" fn CreateDesktopW(name: PCWSTR, device: PCWSTR, mode: *const u8, flags: u32, access: u32, security: *const u8) -> *mut u8);
+        windows::core::link!("user32.dll" "system" fn SetThreadDesktop(desktop: *mut u8) -> i32);
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        // A thread that has no window yet, nor COM, which makes one.
+        let seen = std::thread::spawn(|| unsafe {
+            let desktop = CreateDesktopW(w!("hull-test-bars"), PCWSTR::null(), std::ptr::null(), 0, 0x1FF, std::ptr::null());
+            assert!(!desktop.is_null() && SetThreadDesktop(desktop) != 0);
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let class = gdi::register_class("HullTestBar", Some(plain));
+            let strip = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
+            let _ = SetLayeredWindowAttributes(strip, COLORREF(0), 1, LWA_ALPHA);
+            let _ = SetWindowPos(strip, Some(HWND_TOPMOST), 0, 0, 400, 2, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            let bar = draw::layered_popup(class, WS_EX_TOPMOST | WS_EX_NOACTIVATE);
+            let mut s = Surface::new(bar);
+            s.draw(300.0, 60.0, |c| c.rect(0.0, 0.0, 300.0, 60.0, draw::theme::accent()));
+            s.keep_on(Some(gdi::screen()));
+            [0, 20, 1000, 0].map(|off| {
+                s.present(0, -off, 1.0);
+                let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+                let r = gdi::window_rect(bar);
+                (r.top, r.bottom == s.h - off || r.bottom == 1, WindowFromPoint(POINT::default()) == bar, s.spot(0, 0).1 == s.dip(0, off).1 || off == 1000)
+            })
+        });
+        assert_eq!(seen.join().unwrap(), [(0, true, true, true), (0, true, true, true), (0, true, false, true), (0, true, true, true)]);
     }
 }

@@ -1,12 +1,15 @@
-# Builds and tests Hull on each push and pull request: on the owner's laptop when it is free, else on
-# GitHub's machine (see machine.yml).
+# Tests Hull on each push and pull request: on the owner's laptop when it is free, else on GitHub's machine (see
+# machine.yml). Only a version tag builds it (see release.yml).
 
 name: CI
 
+# Not when only the docs, the README or the launch film changed: the build and the tests read none of them.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'media/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'media/**']
 
 jobs:
   # Not for pull requests from forks: whoever sends one decides what it runs, so they always go to GitHub's machine.
@@ -17,42 +20,17 @@ jobs:
     secrets:
       RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
 
-  build:
+  test:
     needs: machine
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.machine.outputs.windows || 'windows-latest' }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # The laptop keeps its build folder.
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
 
-      - name: Build
-        run: cargo build --locked
-
       - name: Test
         run: cargo test --locked --bins
-
-      # Hull itself, started and drawn: nothing is taken over, it only saves pictures of its windows and quits. To look at;
-      # it does not decide whether the build is good. Not on the laptop: they would show the owner's own apps and files.
-      - name: Pictures
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        timeout-minutes: 10
-        run: |
-          foreach ($part in 'keys', 'extras', 'themes', 'search', 'layout') {
-            $p = Start-Process target\debug\hull.exe -ArgumentList '--shots', "$pwd\shots", $part -PassThru
-            $null = $p.Handle
-            if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Hull did not finish: $part" }
-            if ($p.ExitCode -ne 0) { throw "Hull ended with $($p.ExitCode): $part" }
-          }
-          Get-ChildItem shots | Format-Table Name, Length
-      - uses: actions/upload-artifact@v4
-        if: always() && runner.environment == 'github-hosted'
-        continue-on-error: true
-        with:
-          name: pictures
-          path: shots
-          retention-days: 7

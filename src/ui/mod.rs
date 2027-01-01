@@ -33,6 +33,7 @@ pub mod item_menu;
 pub mod codes;
 pub mod commands;
 pub mod config;
+pub mod desk_menu;
 pub mod draw;
 pub mod extras;
 pub mod film;
@@ -517,9 +518,11 @@ fn follow_volume_of(id: Option<String>) {
     drop(VOLUME.with(|v| v.take()));
     let sub = id.as_ref().and_then(|_| sys::audio::follow(h, WM_HULL_VOLUME).map_err(|e| crate::log!("volume events: {e}")).ok());
     let vol = id.as_ref().and_then(|_| sys::audio::get());
+    let name = id.as_deref().and_then(sys::mixer::output_name);
     VOLUME.with(|v| *v.borrow_mut() = (id, sub));
     with_app(|a| {
         a.taskbar.volume = vol;
+        a.taskbar.output = name;
         gdi::invalidate(a.quick.hwnd);
         gdi::invalidate(a.topbar.hwnd);
         gdi::invalidate(a.taskbar.hwnd);
@@ -539,6 +542,7 @@ pub fn shutdown() {
     sys::power::keep_awake(false);
     sys::clip_store::flush();
     sys::keys::uninstall();
+    sys::desk_click::stop();
     drop(VOLUME.with(|v| v.take()));
     sys::audio::unfollow_output();
     sys::tray::stop();
@@ -600,36 +604,21 @@ fn run_startup_once() {
 
 /// Drag-to-edge snapping: a WinEvent hook for "a move or resize ended", out of context (Windows calls back on this thread).
 static EDGE_SNAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Hull has a part in window drags at all (see `install_drag_hook`).
+pub static DRAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Window drags: Hull's snap layouts near the top of the screen (beside Explorer, whose snap bar Hull turns off), and in
 /// Shell mode (or with `--edge-snap`) the drop-at-an-edge snapping Explorer would otherwise do.
 fn install_drag_hook(edge: bool) -> windows::Win32::UI::Accessibility::HWINEVENTHOOK {
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
     EDGE_SNAP.store(edge, std::sync::atomic::Ordering::SeqCst);
+    DRAGS.store(true, std::sync::atomic::Ordering::SeqCst);
     unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, _: i32, _: u32, _: u32) {
         if id_object != OBJID_WINDOW.0 {
             return;
         }
-        if event == EVENT_SYSTEM_MOVESIZESTART {
-            snap_picker::drag_start(hwnd);
-            return;
-        }
-        if event != EVENT_SYSTEM_MOVESIZEEND {
-            return;
-        }
-        if snap_picker::drag_end(hwnd) {
-            crate::log!("drag snap: placed in a layout zone");
-            return;
-        }
-        if !EDGE_SNAP.load(std::sync::atomic::Ordering::SeqCst) || !sys::tasks::is_task(hwnd) {
-            return;
-        }
-        let mut pt = windows::Win32::Foundation::POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pt);
-        }
-        if let Some(edge) = sys::snap::on_move_end(hwnd, pt.x, pt.y) {
-            crate::log!("edge snap: {:?}", edge);
+        if matches!(event, EVENT_SYSTEM_MOVESIZESTART | EVENT_SYSTEM_MOVESIZEEND) {
+            window_dragged(hwnd, event == EVENT_SYSTEM_MOVESIZEEND);
         }
     }
     let h = unsafe {
@@ -637,6 +626,33 @@ fn install_drag_hook(edge: bool) -> windows::Win32::UI::Accessibility::HWINEVENT
     };
     crate::log!("window drags: {}", if h.is_invalid() { "hook failed" } else if edge { "snap layouts at the top, edge snapping" } else { "snap layouts at the top" });
     h
+}
+
+/// A window began to be dragged or resized, or was let go of. Hull's own Settings says so itself: the hook above leaves out
+/// Hull's windows.
+pub fn window_dragged(hwnd: HWND, ended: bool) {
+    if !DRAGS.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if !ended {
+        return snap_picker::drag_start(hwnd);
+    }
+    // It may have been let go of on another screen.
+    taskbar::window_moved();
+    if snap_picker::drag_end(hwnd) {
+        crate::log!("drag snap: placed in a layout zone");
+        return;
+    }
+    if !EDGE_SNAP.load(std::sync::atomic::Ordering::SeqCst) || !sys::tasks::is_task(hwnd) {
+        return;
+    }
+    let mut pt = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    if let Some(edge) = sys::snap::on_move_end(hwnd, pt.x, pt.y) {
+        crate::log!("edge snap: {:?}", edge);
+    }
 }
 
 /// What the keyboard layer asked for, on the UI thread.
@@ -996,10 +1012,7 @@ pub fn beside_work_area() {
         return;
     }
     let free = free_area();
-    let mut work = RECT::default();
-    unsafe {
-        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut work as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-    }
+    let work = gdi::work_area();
     let want = RECT {
         top: if used[0] { free.top } else { work.top },
         bottom: if used[1] { free.bottom } else { work.bottom },
@@ -1083,7 +1096,7 @@ pub fn place_bars() {
 /// Nothing shows on the dock now.
 fn dock_empty(a: &App) -> bool {
     let c = config::get();
-    !shelf::stays(a) && (c.dock_is_empty() || ((c.start_button == "none" || c.zone_of("start").is_some()) && (3..config::ZONE_COUNT).all(|z| c.zone(z).is_empty()) && c.dock_pinned.is_empty() && !taskbar::any_window(&a.taskbar)))
+    !shelf::stays(a) && (c.dock_is_empty() || (c.dock_is_apps() && c.dock_pinned.is_empty() && !taskbar::any_window(&a.taskbar)))
 }
 
 /// The dock or the bar came to hold nothing, or something again: hidden, or back with its strip.
@@ -1105,7 +1118,7 @@ pub fn check_empty() {
 
 /// The screen `s` a dock or bar's strip is taken from: one on a side edge starts beside the other one, when that lies along
 /// the top or bottom and stays shown.
-pub fn beside_other(s: RECT, dock: bool, hwnd: HWND) -> RECT {
+pub fn beside_other(s: RECT, dock: bool) -> RECT {
     let c = config::get();
     let (dock_empty, bar_empty) = config::empty();
     let (me, other) = if dock { (c.dock_edge, c.bar_edge) } else { (c.bar_edge, c.dock_edge) };
@@ -1113,7 +1126,7 @@ pub fn beside_other(s: RECT, dock: bool, hwnd: HWND) -> RECT {
     if !me.vertical() || other.vertical() || hidden || !(everywhere || taskbar::same(&s, &gdi::screen())) {
         return s;
     }
-    let t = gdi::px(hwnd, t as i32);
+    let t = gdi::px_on(&s, t as i32);
     let mut r = s;
     if other == config::Edge::Top { r.top += t } else { r.bottom -= t }
     r
@@ -1203,6 +1216,7 @@ pub fn apply_config(c: &config::Config, first: bool) {
     let shell = with_app(|a| a.mode == Mode::Shell).unwrap_or(false);
     sys::keys::set_chords(&commands::taken(c, shell));
     apply_trackpad(c);
+    desk_menu::follow(c);
     // Pinned apps (their logos), and Do not disturb as the settings say.
     taskbar::pins_changed();
     with_app(|a| {
@@ -1278,13 +1292,19 @@ fn follow_kept() {
                     break;
                 }
             }
-            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed), (Kept::InUse, sys::in_use::registry_changed), (Kept::Wallpaper, wallpaper_changed), (Kept::Look, see_through)] {
+            for (k, f) in [(Kept::Settings, watch_config as fn()), (Kept::Desktops, topbar::desks_changed), (Kept::Tray, topbar::promoted_changed), (Kept::InUse, sys::in_use::registry_changed), (Kept::Wallpaper, wallpaper_changed), (Kept::Look, look_changed)] {
                 if ids.contains(&(k as usize)) {
                     ui_call(f);
                 }
             }
         }
     });
+}
+
+/// Windows' look changed: light or dark, and what may be see-through.
+fn look_changed() {
+    quick::look_changed();
+    see_through();
 }
 
 /// Whether panels can be glass may have changed: the settings, Windows' "Transparency effects", or it saves energy now.

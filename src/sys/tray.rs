@@ -382,10 +382,17 @@ const TASKBAND: PCWSTR = w!("TaskbandHWND");
 /// `ITaskbarList` (progress, badges and buttons on a program's taskbar button) finds the list of tasks through a property of the
 /// first `Shell_TrayWnd`. Ours is first and had none, so it answered "not implemented", and programs that take that for a
 /// failure (WPF ones, such as SourceTree) ended as they started. Explorer's own list is still there: ours names it, too.
-/// Asked again with every tick, as a new Explorer has a new one.
+/// Asked again with every tick, as a new Explorer has a new one. Explorer's window is looked for again only once it has gone
+/// (or twice a minute): whose a window is takes longer to find out than all else done then.
 fn lend_task_list(ours: HWND) {
+    thread_local! {
+        static REAL: std::cell::Cell<(Option<HWND>, u32)> = const { std::cell::Cell::new((None, 0)) };
+    }
+    let (known, n) = REAL.get();
+    let known = known.filter(|h| n % 30 != 0 && unsafe { IsWindow(Some(*h)) }.as_bool()).or_else(|| explorer_tray(Some(ours)));
+    REAL.set((known, n.wrapping_add(1)));
     unsafe {
-        let real = explorer_tray(Some(ours)).map(|e| GetPropW(e, TASKBAND)).unwrap_or_default();
+        let real = known.map(|e| GetPropW(e, TASKBAND)).unwrap_or_default();
         if real == GetPropW(ours, TASKBAND) {
             return;
         }

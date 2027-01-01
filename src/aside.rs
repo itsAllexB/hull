@@ -20,7 +20,7 @@ use windows::core::w;
 use crate::{cli, sys, util};
 
 /// The parts that take what only one Hull can have. The others leave the one that runs alone.
-const TAKES: [&str; 6] = ["tray", "keys", "takeover", "panels", "banner", "notes"];
+const TAKES: [&str; 10] = ["tray", "keys", "takeover", "panels", "banner", "notes", "settings", "dock", "edges", "in-the-way"];
 
 /// The self-test's folder, once it has one.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
@@ -163,20 +163,28 @@ pub fn start_apart(program: &str, args: &str) -> Result<(), String> {
     util::with_mta(|| unsafe { ask_explorer(program, args) }).map_err(|e| e.to_string())
 }
 
-unsafe fn ask_explorer(program: &str, args: &str) -> windows::core::Result<()> {
+/// Explorer's own desktop, to ask things of. COM has to be ready on this thread.
+pub fn explorers_desktop() -> windows::core::Result<windows::Win32::UI::Shell::IShellFolderViewDual> {
     use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider};
     use windows::Win32::System::Variant::VARIANT;
-    use windows::Win32::UI::Shell::{
-        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
-    };
-    use windows::core::{BSTR, Interface};
+    use windows::Win32::UI::Shell::{IShellBrowser, IShellWindows, SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows};
+    use windows::core::Interface;
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
         let mut h = 0;
         let desktop = windows.FindWindowSW(&VARIANT::from(0i32), &VARIANT::default(), SWC_DESKTOP, &mut h, SWFO_NEEDDISPATCH)?;
         let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
         let background: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
-        let shell: IShellDispatch2 = background.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        background.cast()
+    }
+}
+
+unsafe fn ask_explorer(program: &str, args: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::IShellDispatch2;
+    use windows::core::{BSTR, Interface};
+    unsafe {
+        let shell: IShellDispatch2 = explorers_desktop()?.Application()?.cast()?;
         let folder = std::path::Path::new(program).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         shell.ShellExecute(&BSTR::from(program), &VARIANT::from(args), &VARIANT::from(folder.as_str()), &VARIANT::default(), &VARIANT::from(1i32))
     }

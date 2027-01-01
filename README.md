@@ -16,18 +16,19 @@ A dock, a top bar, one search box, a control centre, notifications and Task View
   <sub>Everything in it is Hull's own drawing. <a href="https://github.com/vyeos/hull/releases/download/v1.0.0/hull-launch.mp4">Watch it with sound</a>.</sub>
 </p>
 
-- **Small.** One program of about 6 MB. No Electron, no web view, no background services.
+- **Small.** One program of about 7 MB, and about 40 MB of memory. No Electron, no web view, no background services.
 - **Private.** No telemetry, no account. Hull goes online only for what you switch on yourself: updates, the weather in a
   town you name, a calendar address you give it. Your AI limits are asked for by Claude Code itself, when you look at them.
 - **Reversible.** Quit Hull and Windows' taskbar, Start and everything else is back as it was, even after a crash.
 - **Yours.** Ten themes, every item where you want it and in the size you like, every edge of the screen, and one plain settings file that applies as you save it.
+- **Made with its users.** Much of it was asked for in YouTube comments, issues and pull requests. [Yours is welcome too](https://github.com/vyeos/hull/issues/new/choose).
 
 ## Install
 
 Download [**hull-windows-x64-setup.exe**](https://github.com/vyeos/hull/releases/latest/download/hull-windows-x64-setup.exe)
-and run it. It needs Windows 11 on an x64 PC, and no administrator rights.
+and run it. It needs Windows 11 on an x64 PC, and no administrator rights. Three short pages help you set it up the first time.
 
-To update, press **Check** in Settings > Updates and about, or set **Automatic updates** there to *Tell me* or *Install while I'm away* (it is off at first).
+To update, press **Check** in Settings > Updates and about, or set **Automatic updates** there to *Tell me* or *Install while I'm away* (it is off at first). A newer version it found waits in the control centre, too.
 
 Or install from a terminal (run it again to update):
 
@@ -53,7 +54,11 @@ Type `?` for the prefixes that narrow it down: `>` commands, `/` files, `@` wind
 `+` something to do or an appointment. Files on every disk Windows indexes, the web as the last row, `timer 25 tea`, and a
 right click for the rest: run as administrator, pin, show in folder, uninstall.
 
-<img src="docs/screenshots/search.webp" width="900" alt="The search box over the desktop, listing apps, commands and settings for 're'">
+Pin the apps you use most and they wait at the top as tiles, in three sizes. The box opens in the middle of the screen or at its icon.
+
+<img src="docs/screenshots/search.webp" width="900" alt="The search box over the desktop, listing apps and commands for 're'">
+
+<img src="docs/screenshots/search-pinned.webp" width="900" alt="The search box with nothing typed: eight pinned apps as tiles, and all apps below them">
 
 ### A control centre you arrange
 
@@ -67,19 +72,25 @@ drag a control out onto the bar or the dock.
 ### An island and items that tell you things
 
 A running timer, your next appointment, a sign-in code to copy, a dot while something uses the microphone or the camera: they
-show beside the clock while they matter. Weather, processor, memory, disk, network, timer, to-dos, the next event and how much
-of your AI plans is left go on the bar, on the dock or into the control centre, each small, medium or large. A screenshot
+show beside the clock while they matter. Weather, processor, memory, disk, network, battery, timer, to-dos, the next event and how much
+of your AI plans is left go on the bar, on the dock or into the control centre, each small, medium or large. Rest on one for more:
+the processor's speed in GHz, how much memory is free, how long the battery lasts. A screenshot
 waits under the bar for a few seconds: drag it into any window, or draw on it first.
+
+<img src="docs/screenshots/dock-items.webp" width="900" alt="The dock up close: a tile for every window, the processor above the memory, tray icons in two rows, and the processor's speed in GHz">
 
 ### Ten looks, and your own
 
 Each sets the colours, the fonts, how round corners are and how see-through panels are. One takes its colours
-from the wallpaper itself. Change anything after that.
+from the wallpaper itself. Change anything after that, down to corners like Windows 11's own.
+
+<img src="docs/screenshots/themes.webp" width="900" alt="Nine of Hull's themes, each over another wallpaper">
 
 ### A dock and a bar for any edge
 
 Bottom, top, left or right, floating islands or one bar (the top bar in five shapes and three sizes), always there or hidden until you touch the edge. One tile per app,
-live previews, unread dots, pinned apps, optional magnification. Settings shows a picture of your screen: drag items where
+or one for every window. Live previews, unread dots, optional magnification, and small items in two rows if you want the dock shorter.
+Pin any app or game, or take over the ones pinned to Windows' taskbar. Settings shows a picture of your screen: drag items where
 you want them.
 
 <img src="docs/screenshots/settings-layout.webp" width="900" alt="The Layout page of Hull's settings, with a picture of the screen to drag items on">
@@ -91,6 +102,7 @@ you want them.
 | **Notifications** | Slide out of the clock and collect behind the bell. Do not disturb, and a dot on the app's tile |
 | **Task View** | Every window, live, and your virtual desktops |
 | **Windows across desktops** | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd> take the window in front to that desktop, and you with it |
+| **Desktop menu** | A short menu of Hull's own when you right-click the desktop, with Windows' full one a click away. Off at first: Settings > System |
 | **Alt+Tab** | With live previews, and <kbd>Alt</kbd> <kbd>`</kbd> for one app's windows. Type to narrow it, 1 to 9 to go there, <kbd>Delete</kbd> to close one |
 | **Snap layouts** | <kbd>Win</kbd> <kbd>Z</kbd>, or drag a window to the top |
 | **Clipboard history** | <kbd>Win</kbd> <kbd>V</kbd>. Texts and pictures, with a preview and a search. Saved encrypted on your PC; what password managers mark private is skipped |
@@ -98,13 +110,15 @@ you want them.
 | **Screenshot to text** | Draw a box around text anywhere on the screen, and it is on the clipboard. Read on your PC by Windows' own text recognition |
 | **Colour picker** | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd>. Any colour on the screen as hex, RGBA, OKLCH or HSL |
 | **Tray icons** | All your programs' icons, on the bar or behind an arrow |
-| **Volume and brightness** | A small pop-up of Hull's instead of Windows'. External screens too, over their cable |
+| **Volume and brightness** | A small pop-up of Hull's instead of Windows'. External screens too, over their cable. Scrolling can go either way |
 | **Coding agents** | The island says when Claude Code or Codex is done or waits for you |
 | **Trackpad** | Three-finger tap for search, four for notifications. Swipe up for Task View, three fingers sideways to switch windows, four to switch desktops |
 
 <p>
-<img src="docs/screenshots/task-view.webp" width="445" alt="Task View with four windows and four desktops">
+<img src="docs/screenshots/task-view.webp" width="445" alt="Task View with three windows and four desktops">
 <img src="docs/screenshots/notifications.webp" width="445" alt="The notification panel">
+<img src="docs/screenshots/desktop-menu.webp" width="445" alt="Hull's own menu on the desktop">
+<img src="docs/screenshots/dock-left.webp" width="445" alt="The dock on the left edge">
 </p>
 
 ## Shortcuts
@@ -119,6 +133,7 @@ you want them.
 | <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>C</kbd> | Colour picker |
 | <kbd>Win</kbd> <kbd>Z</kbd> | Snap layouts |
 | <kbd>Win</kbd> <kbd>1</kbd> … <kbd>9</kbd>, <kbd>0</kbd> | Apps on the dock |
+| <kbd>Win</kbd> <kbd>M</kbd>, <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>M</kbd> | Put all windows away, and bring them back |
 | <kbd>Win</kbd> <kbd>Ctrl</kbd> <kbd>I</kbd> | Hull settings |
 | <kbd>Win</kbd> <kbd>X</kbd> | Power menu |
 
@@ -148,15 +163,16 @@ Hull runs beside Explorer, hides the parts it replaces and takes over their jobs
 notification banners. Explorer keeps running out of sight, because Store apps need it, and the desktop and File Explorer stay
 Windows' own. A small guard process watches Hull; if Hull ever dies, it brings the taskbar back.
 
-Hull's windows are drawn with Direct2D and DirectWrite, only when something changes. At rest it uses about 1% of one core or
-less. It keeps about 60 MB of memory for itself, so that it answers at once however long it was idle.
+Hull's windows are drawn with Direct2D and DirectWrite, only when something changes. Otherwise it waits for Windows to tell it that
+something happened, instead of looking again and again: at rest it uses well under 1% of one core, and about 40 MB of memory.
 
 [The guide](docs/GUIDE.md) has every part and setting in detail. [RESEARCH.md](docs/RESEARCH.md) is what was learnt about
 how a Windows shell works, which is mostly written down nowhere else.
 
 ## What to know before you install
 
-- It is made and used daily on one laptop. The code for several screens is there, but nobody has tried it on a second one yet.
+- It is made and used daily on one laptop. Several screens work too, but that is tested less and gets better with what people report, so say so if something is off.
+- Hull leaves Explorer running out of sight. If you end Explorer yourself, Store apps such as Calculator, Notepad and Windows' Settings cannot start until it is back. Ordinary desktop apps can.
 - Windows' Widgets board, the Run box (<kbd>Win</kbd> <kbd>R</kbd>) and the <kbd>Win</kbd> <kbd>Shift</kbd> <kbd>S</kbd> screenshot tool stay Windows' own.
 - Other programs that replace the taskbar or hook the same keys will fight with Hull. Use one at a time.
 
@@ -183,7 +199,9 @@ beside Explorer are the best there are, and from [ManagedShell](https://github.c
 from the Windhawk mod "hide-volume-brightness-osd".
 
 The other apps in the pictures are [Still](https://github.com/vyeos/still), [Reel](https://github.com/vyeos/reel),
-[Leaf](https://github.com/vyeos/leaf) and [Hush](https://github.com/vyeos/hush).
+[Leaf](https://github.com/vyeos/leaf) and [Hush](https://github.com/vyeos/hush). The photos are from [Unsplash](https://unsplash.com), by
+Joseph Barrientos, Forrest Cavale, Ramiro Checchi, Marat Gilyadzinov, Christian Joudrey, Stefan Kunze, Jonas Lavoie-Levesque,
+Ryan Schroeder, Dmitry Sytnik, Alexey Topolyanskiy, Nick West and Kevin Young. The northern lights in Reel are from [Mixkit](https://mixkit.co).
 
 MIT licensed. Hull comes with [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), under the SIL Open Font
 License (see `assets/fonts`).

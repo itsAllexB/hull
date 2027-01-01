@@ -185,9 +185,10 @@ impl Tween {
         Tween { from: v, to: v, start: 0.0, dur: 0.0, curve: Curve::Out, spring: None }
     }
 
-    /// Moves to `to` over `ms` milliseconds (none with reduced motion).
+    /// Moves to `to` over `ms` milliseconds (none with reduced motion). On its way there, or there already, it goes on as it
+    /// is: a move to where it stands would be drawn frame by frame, all of them the same.
     pub fn to(&mut self, to: f32, ms: u32, curve: Curve) {
-        if (to - self.to).abs() < f32::EPSILON && !self.done() {
+        if (to - self.to).abs() < f32::EPSILON {
             return;
         }
         let v = if self.done() { 0.0 } else { self.speed() };
@@ -556,6 +557,18 @@ mod tests {
             assert!((0.0..=90.0).contains(&x) && (x - last).abs() < 7.0, "no jump at {t}: {last} to {x}");
             (last, t) = (x, t + 0.008);
         }
+    }
+
+    #[test]
+    fn what_is_there_already_does_not_move() {
+        let mut t = Tween::new(40.0);
+        t.to(40.0, 420, Curve::Settle);
+        assert!(t.done() && t.value() == 40.0, "no frame is drawn for it");
+        t.to(80.0, 420, Curve::Settle);
+        assert_eq!((t.done(), t.target()), (reduced(), 80.0));
+        let start = t.start;
+        t.to(80.0, 420, Curve::Settle);
+        assert_eq!(t.start, start, "on its way: it does not begin anew");
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! Other programs' notifications (the toasts in Windows' list), read with WinRT `UserNotificationListener`.
 //!
 //! From RustyFiles' `toasts/mod.rs` (measured on build 26300, unpackaged program): `GetAccessStatus()` and
-//! `GetNotificationsAsync(Toast)` work; the `NotificationChanged` event needs package identity and throws, so the list is
-//! POLLED (`ui::notif::start_watcher`), and read at once when Windows' own banner shows. Access is the user's choice in Settings > Privacy > Notifications: Hull only reads it and never calls
-//! `RequestAccessAsync` (which shows a prompt).
+//! `GetNotificationsAsync(Toast)` work; the `NotificationChanged` event needs package identity and throws. Windows keeps a
+//! count of the list for its own shell, though, and tells whoever asks when that changes ([`follow`]): the list is read then
+//! (`ui::notif::start_watcher`), and when Windows' own banner shows. Access is the user's choice in Settings > Privacy >
+//! Notifications: Hull only reads it and never calls `RequestAccessAsync` (which shows a prompt).
 //!
 //! Privacy: notification texts are the user's. They are never logged or written anywhere.
 
@@ -43,6 +44,43 @@ pub fn access() -> Access {
     }
 }
 
+/// The state in which Windows' shell keeps how many notifications there are (WNF_SHEL_NOTIFICATIONS). It is stamped anew with
+/// each one that comes or goes (build 26300).
+const COUNT: u64 = 0x0d83_063e_a3bc_1035;
+
+/// `told` runs, on a thread of Windows', whenever a notification came or went. Returns whether Windows took that.
+pub fn follow(told: fn()) -> bool {
+    use core::ffi::c_void;
+    type Heard = unsafe extern "system" fn(name: u64, stamp: u32, kind: *const c_void, context: *const c_void, data: *const c_void, len: u32) -> i32;
+    windows::core::link!("ntdll.dll" "system" fn RtlSubscribeWnfStateChangeNotification(subscription: *mut *mut c_void, name: u64, stamp: u32, heard: Heard, context: *const c_void, kind: *const c_void, group: u32, flags: u32) -> i32);
+    unsafe extern "system" fn heard(_: u64, _: u32, _: *const c_void, context: *const c_void, _: *const c_void, _: u32) -> i32 {
+        // What was given below.
+        let told = unsafe { std::mem::transmute::<*const c_void, fn()>(context) };
+        told();
+        0
+    }
+    let mut subscription = std::ptr::null_mut();
+    // Only what changes from now on.
+    let Some(now) = stamp() else { return false };
+    unsafe { RtlSubscribeWnfStateChangeNotification(&mut subscription, COUNT, now, heard, told as *const c_void, std::ptr::null(), 0, 0) >= 0 }
+}
+
+/// Another number each time a notification came or went; asking costs next to nothing. None: this Windows does not keep it.
+pub fn stamp() -> Option<u32> {
+    use core::ffi::c_void;
+    windows::core::link!("ntdll.dll" "system" fn NtQueryWnfStateData(name: *const u64, kind: *const c_void, scope: *const c_void, stamp: *mut u32, data: *mut c_void, len: *mut u32) -> i32);
+    let (mut stamp, mut data, mut len) = (0u32, [0u64; 512], size_of::<[u64; 512]>() as u32);
+    let ok = unsafe { NtQueryWnfStateData(&COUNT, std::ptr::null(), std::ptr::null(), &mut stamp, data.as_mut_ptr() as *mut c_void, &mut len) } >= 0;
+    // 0: nobody ever wrote it.
+    (ok && stamp > 0).then_some(stamp)
+}
+
+/// Which notifications there are, and when each arrived, in no order: a twentieth of the work of [`list`].
+pub fn ids() -> windows::core::Result<Vec<(u32, i64)>> {
+    let items = UserNotificationListener::Current()?.GetNotificationsAsync(NotificationKinds::Toast)?.join()?;
+    Ok(items.into_iter().map(|n| (n.Id().unwrap_or(0), n.CreationTime().map(|t| t.ticks()).unwrap_or(0))).collect())
+}
+
 /// The current list, newest first. Blocks for a few milliseconds: a worker thread.
 pub fn list() -> windows::core::Result<Vec<Toast>> {
     let l = UserNotificationListener::Current()?;
@@ -51,10 +89,14 @@ pub fn list() -> windows::core::Result<Vec<Toast>> {
     for n in items {
         let id = n.Id().unwrap_or(0);
         let when = n.CreationTime().map(|t| t.ticks()).unwrap_or(0);
-        let info = n.AppInfo().ok();
-        let app = info.as_ref().and_then(|a| a.DisplayInfo().ok()).and_then(|d| d.DisplayName().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
-        let logo = info.as_ref().and_then(logo_of);
-        let app_id = info.as_ref().and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
+        let Sender { app, logo, app_id } = SENT_BY.with(|m| m.borrow().get(&(id, when)).cloned()).unwrap_or_else(|| {
+            let info = n.AppInfo().ok();
+            Sender {
+                app: info.as_ref().and_then(|a| a.DisplayInfo().ok()).and_then(|d| d.DisplayName().ok()).map(|s| s.to_string_lossy()).unwrap_or_default(),
+                logo: info.as_ref().and_then(logo_of),
+                app_id: info.as_ref().and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default(),
+            }
+        });
         let mut texts: Vec<String> = Vec::new();
         if let Ok(visual) = n.Notification().and_then(|t| t.Visual()) {
             if let Ok(binding) = visual.GetBinding(&KnownNotificationBindings::ToastGeneric()?) {
@@ -72,10 +114,22 @@ pub fn list() -> windows::core::Result<Vec<Toast>> {
         out.push(Toast { id, app, title, body, when, logo, app_id });
     }
     out.sort_by(|a, b| b.when.cmp(&a.when));
+    SENT_BY.with(|m| *m.borrow_mut() = out.iter().map(|t| ((t.id, t.when), Sender { app: t.app.clone(), logo: t.logo.clone(), app_id: t.app_id.clone() })).collect());
     Ok(out)
 }
 
+/// The app a notification is from.
+#[derive(Clone)]
+struct Sender {
+    app: String,
+    logo: Option<std::sync::Arc<super::image::Image>>,
+    app_id: String,
+}
+
 thread_local! {
+    /// Who sent each notification of the last list, by its id and time: asking that is most of the work of reading one, and it
+    /// never changes, as its text may.
+    static SENT_BY: std::cell::RefCell<std::collections::HashMap<(u32, i64), Sender>> = Default::default();
     /// Logos by app ID, read once per app (the watcher thread asks again and again).
     static LOGOS: std::cell::RefCell<std::collections::HashMap<String, Option<std::sync::Arc<super::image::Image>>>> = Default::default();
 }
@@ -181,6 +235,14 @@ mod tests {
         let new = new_since(&[1, 2], &now);
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].id, 3);
+    }
+
+    #[test]
+    fn windows_counts_them() {
+        // Not on every PC (a server has no such list): where it is, being told of it works too.
+        if stamp().is_some() {
+            assert!(follow(|| ()));
+        }
     }
 
     #[test]

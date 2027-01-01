@@ -144,6 +144,7 @@ pub fn hush() {
         a.osd.t.set(0.0);
         a.osd.show = None;
         gdi::hide(a.osd.hwnd);
+        a.osd.surf.rest();
     });
 }
 
@@ -156,6 +157,7 @@ pub fn clear() {
             p.t.set(0.0);
             p.show = None;
             gdi::hide(p.hwnd);
+            p.surf.rest();
         }
     });
 }
@@ -278,6 +280,7 @@ fn render(a: &mut App, kind: Kind) {
         anim::frame(hwnd);
     } else if t <= 0.001 {
         gdi::hide(hwnd);
+        p.surf.rest();
     }
     // Also after its last frame: that one is where it stays.
     if kind == Kind::Toast && visible(&a.osd) {

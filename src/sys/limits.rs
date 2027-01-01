@@ -5,6 +5,8 @@
 //!   that is answered without a model: nothing of the plan is used.
 //! - **Codex** writes them into its sessions (`~/.codex/sessions`, a line for each count of tokens); the newest is read. Its
 //!   account is only in the file with its keys, which stays closed.
+//! - **Antigravity**'s command line tool (`agy`) hands them to its status line too: `hull limits antigravity` writes them
+//!   down. They come with its answers only; it is not asked.
 //! - **Anything else**: a file in `%LOCALAPPDATA%\Hull\limits` like
 //!   `{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": 1798761600}]}`.
 //!
@@ -175,14 +177,52 @@ fn to_json(a: &Account) -> J {
     J::obj([("name", J::s(&a.name)), ("email", J::s(&a.email)), ("plan", J::s(&a.plan)), ("windows", J::A(w))])
 }
 
-/// The file of a Claude account: one for each address, which is not in its name. Pure.
+/// What Antigravity gives its status line: how much is left in each of its buckets ("gemini-weekly"), and whose it is. Pure.
+pub fn antigravity(j: &J, now: i64) -> Option<Account> {
+    let Some(J::O(buckets)) = j.get("quota") else { return None };
+    let windows: Vec<Window> = buckets
+        .iter()
+        .filter(|(_, b)| !matches!(b.get("disabled"), Some(J::B(true))))
+        .filter_map(|(id, b)| {
+            // One that says only an amount does not say of how much.
+            let left = b.get("remaining_fraction")?.num()?;
+            let at = b.get("reset_time").and_then(J::str).and_then(moment).or_else(|| b.get("reset_in_seconds")?.num().map(|s| now + s as i64));
+            // A time before 1970 stands for none.
+            Some(window(bucket_name(id), (1.0 - left) * 100.0, at.filter(|t| *t > 0), now))
+        })
+        .collect();
+    let s = |k: &str| j.get(k).and_then(J::str).unwrap_or("").trim().to_string();
+    let email = s("email");
+    (!windows.is_empty()).then(|| Account { id: file_for("antigravity", &email), name: "Antigravity".into(), plan: s("plan_tier"), email, windows })
+}
+
+/// "gemini-weekly" → "Gemini 7 d": whose models, and how long. Pure.
+fn bucket_name(id: &str) -> String {
+    let id = id.replace('_', "-").to_lowercase();
+    let (group, long) = [("weekly", "7 d"), ("7d", "7 d"), ("five-hour", "5 h"), ("5-hour", "5 h"), ("5h", "5 h"), ("daily", "24 h")]
+        .into_iter()
+        .find_map(|(end, long)| Some((id.strip_suffix(end)?, long)))
+        .unwrap_or((&id, ""));
+    let word = |w: &str| {
+        let mut c = w.chars();
+        if w == "gpt" { "GPT".into() } else { c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }
+    };
+    group.split('-').filter(|w| !w.is_empty()).map(word).chain((!long.is_empty()).then(|| long.to_string())).collect::<Vec<_>>().join(" ")
+}
+
+/// The file of a Claude account.
 fn claude_file(email: &str) -> String {
+    file_for("claude", email)
+}
+
+/// The file of an account: one for each address, which is not in its name. Pure.
+fn file_for(program: &str, email: &str) -> String {
     if email.is_empty() {
-        return "claude.json".into();
+        return format!("{program}.json");
     }
     // FNV-1a: the same in every version of Hull, which the standard library's is not.
     let h = email.trim().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    format!("claude-{:08x}.json", h as u32)
+    format!("{program}-{:08x}.json", h as u32)
 }
 
 /// Whose limits these are: whoever is signed in to Claude Code in the folder now.
@@ -210,7 +250,7 @@ pub fn keep(a: &Account) -> std::io::Result<()> {
     std::fs::rename(&new, p)
 }
 
-/// How Claude Code is set up: whether Hull is its status line, which is where it says its limits.
+/// How Claude Code or Antigravity is set up: whether Hull is its status line, which is where it says its limits.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Link {
     /// It is not on this PC.
@@ -236,7 +276,13 @@ fn codex_folder() -> PathBuf {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
 }
 
-pub fn claude_settings(folder: &Path) -> PathBuf {
+/// The folder of Antigravity's command line tool.
+fn antigravity_folder() -> PathBuf {
+    home().join(".gemini").join("antigravity-cli")
+}
+
+/// The settings of Claude Code or Antigravity, in its folder.
+pub fn settings_file(folder: &Path) -> PathBuf {
     folder.join("settings.json")
 }
 
@@ -257,40 +303,62 @@ fn whose(j: &J) -> (String, String) {
 }
 
 /// What its settings (None: there is no file) say of the status line. Pure.
-fn link_in(text: Option<&str>) -> Link {
+fn link_in(text: Option<&str>, tool: Tool) -> Link {
     let Some(t) = text.map(|t| t.trim_start_matches('\u{feff}')).filter(|t| !t.trim().is_empty()) else { return Link::Can };
     match J::parse(t) {
         Some(j @ J::O(_)) => match j.get("statusLine") {
             None => Link::Can,
-            Some(l) if l.get("command").and_then(J::str).is_some_and(|c| c.contains("limits claude")) => Link::Ours,
+            Some(l) if l.get("command").and_then(J::str).is_some_and(|c| c.contains(tool.word())) => Link::Ours,
             Some(_) => Link::Other,
         },
         _ => Link::Other,
     }
 }
 
-fn settings_text(p: &Path) -> Result<Option<String>, String> {
+fn settings_text(p: &Path, tool: Tool) -> Result<Option<String>, String> {
     match std::fs::read_to_string(p) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Claude's settings could not be read ({e})")),
+        Err(e) => Err(format!("{}'s settings could not be read ({e})", tool.name())),
     }
 }
 
-fn link(folder: &Path) -> Link {
+fn link(folder: &Path, tool: Tool) -> Link {
     if !folder.is_dir() {
         return Link::Missing;
     }
-    settings_text(&claude_settings(folder)).map_or(Link::Other, |t| link_in(t.as_deref()))
+    settings_text(&settings_file(folder), tool).map_or(Link::Other, |t| link_in(t.as_deref(), tool))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
     Claude,
     Codex,
+    Antigravity,
 }
 
-/// Claude Code or Codex in a folder of this PC.
+impl Tool {
+    /// As its accounts go by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Claude => "Claude",
+            Tool::Codex => "Codex",
+            Tool::Antigravity => "Antigravity",
+        }
+    }
+
+    /// As what is run in a terminal goes by.
+    pub fn program(self) -> &'static str {
+        if self == Tool::Claude { "Claude Code" } else { self.name() }
+    }
+
+    /// What Hull's status line for it runs.
+    fn word(self) -> &'static str {
+        if self == Tool::Antigravity { "limits antigravity" } else { "limits claude" }
+    }
+}
+
+/// Claude Code, Codex or Antigravity in a folder of this PC.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub tool: Tool,
@@ -310,7 +378,7 @@ impl Place {
     }
 
     pub fn name(&self) -> &'static str {
-        if self.tool == Tool::Claude { "Claude" } else { "Codex" }
+        self.tool.name()
     }
 
     /// Whose it is, or the folder that tells it from the usual one.
@@ -323,6 +391,10 @@ impl Place {
 
 /// Which program a folder is of, by the files it has. None: neither.
 pub fn tool_of(folder: &Path) -> Option<Tool> {
+    // Antigravity's is found by itself: it has one.
+    if folder == antigravity_folder() {
+        return None;
+    }
     let has = |n: &str| folder.join(n).exists();
     if has(".claude.json") || has("settings.json") || has("projects") {
         Some(Tool::Claude)
@@ -333,7 +405,7 @@ pub fn tool_of(folder: &Path) -> Option<Tool> {
     }
 }
 
-/// Every folder of Claude Code and Codex: the usual ones, those beside them (`.claude-work`), and the chosen ones.
+/// Every folder of Claude Code, Codex and Antigravity: the usual ones, those beside them (`.claude-work`), and the chosen ones.
 pub fn places(c: &Choice) -> Vec<Place> {
     let (claude, codex) = (claude_folder(), codex_folder());
     let mut beside: Vec<PathBuf> = std::fs::read_dir(home())
@@ -350,6 +422,7 @@ pub fn places(c: &Choice) -> Vec<Place> {
     let mut all: Vec<(Tool, PathBuf, bool)> = Vec::new();
     all.extend(claude.is_dir().then(|| (Tool::Claude, claude.clone(), true)));
     all.extend(codex.is_dir().then(|| (Tool::Codex, codex.clone(), true)));
+    all.extend(Some(antigravity_folder()).filter(|p| p.is_dir()).map(|p| (Tool::Antigravity, p, true)));
     for p in beside.into_iter().chain(c.folders.iter().map(PathBuf::from)).filter(|p| p.is_dir()) {
         if !all.iter().any(|a| a.1 == p) {
             all.extend(tool_of(&p).map(|t| (t, p, false)));
@@ -358,10 +431,11 @@ pub fn places(c: &Choice) -> Vec<Place> {
     all.into_iter()
         .map(|(tool, folder, usual)| {
             let mut p = Place { tool, email: String::new(), link: Link::Can, folder, usual };
-            if tool == Tool::Claude {
-                (p.email, p.link) = (signed_in(&p.folder).0, link(&p.folder));
-            } else if codex_shown(&p.id(), c) {
-                p.link = Link::Ours;
+            match tool {
+                Tool::Claude => (p.email, p.link) = (signed_in(&p.folder).0, link(&p.folder, tool)),
+                Tool::Antigravity => p.link = link(&p.folder, tool),
+                Tool::Codex if codex_shown(&p.id(), c) => p.link = Link::Ours,
+                Tool::Codex => {}
             }
             p
         })
@@ -373,14 +447,17 @@ fn codex_shown(id: &str, c: &Choice) -> bool {
     if id == CODEX { !c.off.iter().any(|o| o == CODEX) } else { c.folders.iter().any(|f| f == id) }
 }
 
-/// Hull's status line as it stands in the settings of Claude Code.
-pub fn status_line() -> String {
+/// Hull's status line as it stands in the settings of Claude Code or Antigravity.
+pub fn status_line(tool: Tool) -> String {
     let exe = std::env::current_exe().unwrap_or_default().with_file_name("hull.com");
-    // Claude Code runs it in Git Bash or PowerShell: whole slashes, and no spaces to quote, are read alike by both.
+    // Claude Code runs it in Git Bash or PowerShell, Antigravity with cmd: whole slashes, and no spaces to quote, are read
+    // alike by all of them.
     let short = if exe.to_string_lossy().contains(' ') { short_path(&exe) } else { None };
     let p = short.unwrap_or_else(|| exe.to_string_lossy().into_owned()).replace('\\', "/");
     let p = if p.contains(' ') { format!("\"{p}\"") } else { p };
-    let line = J::obj([("type", J::s("command")), ("command", J::s(format!("{p} limits claude")))]);
+    let (kind, command) = (("type", J::s("command")), ("command", J::s(format!("{p} {}", tool.word()))));
+    // Antigravity has a line of its own, which another one would take the place of.
+    let line = if tool == Tool::Antigravity { J::obj([kind, command, ("stack_with_default", J::B(true))]) } else { J::obj([kind, command]) };
     format!("\"statusLine\": {line}")
 }
 
@@ -393,18 +470,18 @@ fn short_path(p: &Path) -> Option<String> {
 
 /// The settings with the status line put in first; everything else stays as it is written. None: not without breaking them.
 /// Pure.
-fn with_line(text: Option<&str>, line: &str) -> Option<String> {
+fn with_line(text: Option<&str>, line: &str, tool: Tool) -> Option<String> {
     let t = text.unwrap_or("");
     if t.trim_start_matches('\u{feff}').trim().is_empty() {
         return Some(format!("{{\n  {line}\n}}\n"));
     }
-    if link_in(Some(t)) != Link::Can {
+    if link_in(Some(t), tool) != Link::Can {
         return None;
     }
     let (before, after) = t.split_at(t.find('{')? + 1);
     let comma = if after.trim_start().starts_with('}') { "\n" } else { "," };
     let new = format!("{before}\n  {line}{comma}{after}");
-    (link_in(Some(&new)) == Link::Ours).then_some(new)
+    (link_in(Some(&new), tool) == Link::Ours).then_some(new)
 }
 
 /// Where the value under a name of the outermost object is: from the name's quote to the value's end. Pure.
@@ -446,8 +523,8 @@ fn span_of(t: &str, key: &str) -> Option<(usize, usize)> {
 }
 
 /// The settings without Hull's status line; everything else stays as it is written. None: not without breaking them. Pure.
-fn without_line(t: &str) -> Option<String> {
-    if link_in(Some(t)) != Link::Ours {
+fn without_line(t: &str, tool: Tool) -> Option<String> {
+    if link_in(Some(t), tool) != Link::Ours {
         return None;
     }
     let (from, to) = span_of(t, "statusLine")?;
@@ -464,41 +541,47 @@ fn without_line(t: &str) -> Option<String> {
         }
         _ => None,
     };
-    (link_in(Some(&new)) == Link::Can && rest(&new) == rest(t)).then_some(new)
+    (link_in(Some(&new), tool) == Link::Can && rest(&new) == rest(t)).then_some(new)
 }
 
-fn write_settings(p: &Path, text: &str) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("Claude's settings could not be written ({e})");
+fn write_settings(p: &Path, text: &str, tool: Tool) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}'s settings could not be written ({e})", tool.name());
     let tmp = p.with_file_name("settings.json.hull-new");
     std::fs::write(&tmp, text).map_err(failed)?;
     std::fs::rename(&tmp, p).map_err(failed)
 }
 
-/// Makes Hull the status line of the Claude Code in a folder. Its settings as they were stay beside them.
-pub fn connect(folder: &Path) -> Result<(), String> {
-    let p = claude_settings(folder);
-    let old = settings_text(&p)?;
-    let new = with_line(old.as_deref(), &status_line()).ok_or("Claude's settings could not be changed")?;
+/// Makes Hull the status line of the Claude Code or the Antigravity in a folder. Its settings as they were stay beside them.
+pub fn connect(folder: &Path, tool: Tool) -> Result<(), String> {
+    let p = settings_file(folder);
+    let old = settings_text(&p, tool)?;
+    let new = with_line(old.as_deref(), &status_line(tool), tool).ok_or_else(|| format!("{}'s settings could not be changed", tool.name()))?;
     if old.is_some() {
-        std::fs::copy(&p, p.with_file_name("settings.json.before-hull")).map_err(|e| format!("Claude's settings could not be written ({e})"))?;
+        std::fs::copy(&p, p.with_file_name("settings.json.before-hull")).map_err(|e| format!("{}'s settings could not be written ({e})", tool.name()))?;
     }
-    write_settings(&p, &new)
+    write_settings(&p, &new, tool)
 }
 
 /// Takes Hull's status line out again. One that is not there, or another one, is left as it is.
-pub fn disconnect(folder: &Path) -> Result<(), String> {
-    let p = claude_settings(folder);
-    match settings_text(&p)? {
-        Some(t) if link_in(Some(&t)) == Link::Ours => write_settings(&p, &without_line(&t).ok_or("Claude's settings could not be changed")?),
+pub fn disconnect(folder: &Path, tool: Tool) -> Result<(), String> {
+    let p = settings_file(folder);
+    match settings_text(&p, tool)? {
+        Some(t) if link_in(Some(&t), tool) == Link::Ours => write_settings(&p, &without_line(&t, tool).ok_or_else(|| format!("{}'s settings could not be changed", tool.name()))?, tool),
         _ => Ok(()),
     }
 }
 
-/// Takes a Claude account away: what was written down for it, and Hull's status line where it is the one signed in, or
-/// it would be back with the next answer.
-pub fn forget_claude(a: &Account, c: &Choice) -> Result<(), String> {
-    for p in places(c).iter().filter(|p| p.tool == Tool::Claude && p.email.eq_ignore_ascii_case(&a.email)) {
-        disconnect(&p.folder)?;
+/// Takes an account Hull wrote down away: its file, and Hull's status line where it is the one signed in, or it would be
+/// back with the next answer.
+pub fn forget_written(a: &Account, c: &Choice) -> Result<(), String> {
+    let signed_in = |p: &Place| match p.tool {
+        Tool::Claude => is_claude(&a.id) && p.email.eq_ignore_ascii_case(&a.email),
+        // It does not say who that is: whoever it told of last.
+        Tool::Antigravity => is_antigravity(&a.id) && last_told(&folder(), is_antigravity).as_deref() == Some(a.id.as_str()),
+        Tool::Codex => false,
+    };
+    for p in places(c).iter().filter(|p| signed_in(p)) {
+        disconnect(&p.folder, p.tool)?;
     }
     match std::fs::remove_file(folder().join(&a.id)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("It could not be deleted ({e})")),
@@ -506,9 +589,25 @@ pub fn forget_claude(a: &Account, c: &Choice) -> Result<(), String> {
     }
 }
 
+/// The file written last of those that are `of` a program.
+fn last_told(folder: &Path, of: fn(&str) -> bool) -> Option<String> {
+    let files = std::fs::read_dir(folder).ok()?.flatten().map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.file_name().to_string_lossy().into_owned()));
+    files.filter(|f| of(&f.1)).max().map(|f| f.1)
+}
+
 /// Whether Hull wrote it down for Claude Code, and did not find it in a file of another program. Pure.
 pub fn is_claude(id: &str) -> bool {
-    id == "claude.json" || id.strip_prefix("claude-").and_then(|r| r.strip_suffix(".json")).is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    written_for("claude", id)
+}
+
+/// The same for Antigravity. Pure.
+pub fn is_antigravity(id: &str) -> bool {
+    written_for("antigravity", id)
+}
+
+fn written_for(program: &str, id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(program) else { return false };
+    rest == ".json" || rest.strip_prefix('-').and_then(|r| r.strip_suffix(".json")).is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// A file to fill in for any other program: it shows at once. Its path.
@@ -743,40 +842,40 @@ mod tests {
 
     #[test]
     fn claude_code_is_connected_without_touching_the_rest() {
-        let line = status_line();
+        let line = status_line(Tool::Claude);
         // Built in a folder with a space in its name, the program's path stands in quotes.
         let bare = line.replace("\\\"", "");
         assert!(bare.ends_with("hull.com limits claude\"}") && !bare.contains('\\'), "{line}");
         for old in [None, Some(""), Some("{}"), Some("{ }"), Some("{\n  \"model\": \"opus\",\n  \"hooks\": {}\n}\n"), Some("\u{feff}{\"a\":1}")] {
-            assert_eq!(link_in(old), Link::Can);
-            let new = with_line(old, &line).unwrap();
-            assert_eq!(link_in(Some(&new)), Link::Ours, "{new}");
+            assert_eq!(link_in(old, Tool::Claude), Link::Can);
+            let new = with_line(old, &line, Tool::Claude).unwrap();
+            assert_eq!(link_in(Some(&new), Tool::Claude), Link::Ours, "{new}");
             // What was there is all still there, as it was written.
             if let Some(o) = old.filter(|o| o.contains(':')) {
                 assert!(new.ends_with(o.trim_start_matches('\u{feff}').trim_start_matches('{')), "{new}");
             }
-            assert_eq!(with_line(Some(&new), &line), None);
+            assert_eq!(with_line(Some(&new), &line, Tool::Claude), None);
         }
         // Another status line, or settings with a mistake in them, are left alone.
         for other in ["{\"statusLine\":{\"type\":\"command\",\"command\":\"mine\"}}", "{\"a\":", "[1]"] {
-            assert_eq!((link_in(Some(other)), with_line(Some(other), &line)), (Link::Other, None));
+            assert_eq!((link_in(Some(other), Tool::Claude), with_line(Some(other), &line, Tool::Claude)), (Link::Other, None));
         }
     }
 
     #[test]
     fn claude_code_is_let_go_without_touching_the_rest() {
-        let line = status_line();
+        let line = status_line(Tool::Claude);
         // As Hull put it in, and as Claude Code writes its settings again: in the middle, at the end, alone.
         for old in ["{}", "{\n  \"model\": \"opus\",\n  \"hooks\": {}\n}\n", "\u{feff}{\"a\":1}"] {
-            let back = without_line(&with_line(Some(old), &line).unwrap()).unwrap();
+            let back = without_line(&with_line(Some(old), &line, Tool::Claude).unwrap(), Tool::Claude).unwrap();
             assert_eq!(J::parse(back.trim_start_matches('\u{feff}')), J::parse(old.trim_start_matches('\u{feff}')), "{back}");
         }
         let odd = format!("{{\"a\": \"x, \\\"statusLine\\\": {{\", \"b\": {{\"statusLine\": 1}}, {line}}}");
-        assert_eq!(without_line(&odd).unwrap(), "{\"a\": \"x, \\\"statusLine\\\": {\", \"b\": {\"statusLine\": 1}}");
+        assert_eq!(without_line(&odd, Tool::Claude).unwrap(), "{\"a\": \"x, \\\"statusLine\\\": {\", \"b\": {\"statusLine\": 1}}");
         let middle = format!("{{\n  \"a\": [1, 2],\n  {line},\n  \"b\": 3\n}}");
-        assert_eq!(without_line(&middle).unwrap(), "{\n  \"a\": [1, 2],\n  \"b\": 3\n}");
+        assert_eq!(without_line(&middle, Tool::Claude).unwrap(), "{\n  \"a\": [1, 2],\n  \"b\": 3\n}");
         for not in ["{}", "{\"statusLine\":{\"command\":\"mine\"}}", "{\"a\":"] {
-            assert_eq!(without_line(not), None);
+            assert_eq!(without_line(not, Tool::Claude), None);
         }
     }
 
@@ -784,20 +883,20 @@ mod tests {
     fn a_folder_is_connected_and_let_go() {
         let d = std::env::temp_dir().join(format!("hull-test-claude-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        assert_eq!((link(&d), tool_of(&d)), (Link::Missing, None));
+        assert_eq!((link(&d, Tool::Claude), tool_of(&d)), (Link::Missing, None));
         std::fs::create_dir_all(&d).unwrap();
         let old = "{\n  \"model\": \"opus\"\n}\n";
-        std::fs::write(claude_settings(&d), old).unwrap();
+        std::fs::write(settings_file(&d), old).unwrap();
         std::fs::write(d.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"ana@b.example","organizationType":"claude_max"}}"#).unwrap();
-        assert_eq!((link(&d), tool_of(&d)), (Link::Can, Some(Tool::Claude)));
+        assert_eq!((link(&d, Tool::Claude), tool_of(&d)), (Link::Can, Some(Tool::Claude)));
         assert_eq!(signed_in(&d), ("ana@b.example".into(), "Max".into()));
-        connect(&d).unwrap();
-        assert_eq!(link(&d), Link::Ours);
+        connect(&d, Tool::Claude).unwrap();
+        assert_eq!(link(&d, Tool::Claude), Link::Ours);
         assert_eq!(std::fs::read_to_string(d.join("settings.json.before-hull")).unwrap(), old);
-        assert!(connect(&d).is_err(), "once is enough");
-        disconnect(&d).unwrap();
-        assert_eq!((link(&d), J::parse(&std::fs::read_to_string(claude_settings(&d)).unwrap())), (Link::Can, J::parse(old)));
-        assert_eq!(disconnect(&d), Ok(()), "nothing to take out");
+        assert!(connect(&d, Tool::Claude).is_err(), "once is enough");
+        disconnect(&d, Tool::Claude).unwrap();
+        assert_eq!((link(&d, Tool::Claude), J::parse(&std::fs::read_to_string(settings_file(&d)).unwrap())), (Link::Can, J::parse(old)));
+        assert_eq!(disconnect(&d, Tool::Claude), Ok(()), "nothing to take out");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -820,6 +919,48 @@ mod tests {
         assert_eq!((a(CODEX, "").who(false), a(r"C:\Users\x\.codex-work", "").who(false)), (String::new(), "codex-work".into()));
         let c = Choice { folders: vec!["D:\\c".into()], off: vec![CODEX.into()] };
         assert_eq!((codex_shown(CODEX, &c), codex_shown("D:\\c", &c), codex_shown("D:\\d", &c), codex_shown(CODEX, &Choice::default())), (false, true, false, true));
+    }
+
+    #[test]
+    fn antigravity_is_read() {
+        let j = J::parse(r#"{"email":"ana@b.example","plan_tier":"Pro","product":"antigravity","quota":{"gemini-weekly":{"remaining_fraction":0.9378,"reset_time":"2026-07-06T07:50:32Z","reset_in_seconds":560580},"gemini-5h":{"remaining_fraction":0.25,"reset_in_seconds":600},"claude-gpt-weekly":{"remaining_fraction":0,"reset_time":"0001-01-01T00:00:00Z"},"old":{"remaining_fraction":1,"disabled":true},"credits":{"remaining_amount":40}}}"#).unwrap();
+        let a = antigravity(&j, 1_783_000_000).unwrap();
+        let seen: Vec<_> = a.windows.iter().map(|w| (w.label.as_str(), (w.used * 1000.0).round(), w.resets)).collect();
+        assert_eq!(seen, [("Gemini 7 d", 62.0, Some(1_783_324_232)), ("Gemini 5 h", 750.0, Some(1_783_000_600)), ("Claude GPT 7 d", 1000.0, None)], "what is left, told as what is used");
+        assert_eq!((a.plan.as_str(), a.title(false).as_str()), ("Pro", "Antigravity, a•••@b.example"));
+        assert!(is_antigravity(&a.id) && !is_claude(&a.id) && !a.id.contains("ana") && is_antigravity("antigravity.json") && !is_antigravity("antigravity-mine.json"), "{}", a.id);
+        assert_eq!(antigravity(&j, 1_790_000_000).unwrap().windows[0], Window { label: "Gemini 7 d".into(), used: 0.0, resets: None }, "started over since");
+        let back = own(&a.id, &to_json(&a), 1_783_000_000).unwrap();
+        assert_eq!((back.name, back.email, back.windows.len()), (a.name, a.email, 3), "written down and read again");
+        for none in ["{}", r#"{"quota":{}}"#, r#"{"quota":null}"#, r#"{"quota":{"credits":{"remaining_amount":4}}}"#] {
+            assert_eq!(antigravity(&J::parse(none).unwrap(), 0), None, "{none}");
+        }
+        assert_eq!([bucket_name("five_hour"), bucket_name("credits"), bucket_name("gemini-pro-daily")], ["5 h", "Credits", "Gemini Pro 24 h"]);
+    }
+
+    #[test]
+    fn antigravity_keeps_its_own_line() {
+        let d = std::env::temp_dir().join(format!("hull-antigravity-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = settings_file(&d);
+        let before = "{\n  \"usageIndicators\": [\"quota\"]\n}\n";
+        std::fs::write(&p, before).unwrap();
+        connect(&d, Tool::Antigravity).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let j = J::parse(&text).unwrap();
+        let line = j.get("statusLine").unwrap();
+        assert!(line.get("command").and_then(J::str).is_some_and(|c| c.ends_with("hull.com limits antigravity")) && line.get("stack_with_default") == Some(&J::B(true)), "{text}");
+        assert_eq!((link(&d, Tool::Antigravity), link(&d, Tool::Claude)), (Link::Ours, Link::Other), "each its own");
+        disconnect(&d, Tool::Antigravity).unwrap();
+        assert_eq!(link(&d, Tool::Antigravity), Link::Can);
+        assert!(J::parse(&std::fs::read_to_string(&p).unwrap()) == J::parse(before), "as it was");
+        // Two accounts: the one written last is the one signed in.
+        for (n, id) in ["antigravity-00000001.json", "antigravity-00000002.json", "claude.json"].iter().enumerate() {
+            let f = std::fs::File::create(d.join(id)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + n as u64)).unwrap();
+        }
+        assert_eq!(last_told(&d, is_antigravity).as_deref(), Some("antigravity-00000002.json"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

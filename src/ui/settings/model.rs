@@ -57,7 +57,7 @@ pub const OLD_PAGES: [(&str, usize, Option<bool>); 12] = [
 /// What can be added to the bar and the dock, sorted for whoever looks through it: what is asked for most is first.
 pub const ADDS: [(&str, &[&str]); 4] = [
     ("Your day", &["clock", "weather", "event", "timer", "todo", "media"]),
-    ("This PC", &["cpu", "memory", "network", "disk", "in-use", "limits"]),
+    ("This PC", &["cpu", "memory", "network", "disk", "battery", "in-use", "limits"]),
     ("Switches", &["wifi", "bluetooth", "volume", "brightness", "dnd", "dark", "nightlight", "awake", "airplane", "mic", "mixer", "keyboard", "hotspot", "project", "cast", "screenshot", "record", "color-picker", "lock"]),
     ("Parts of Hull", &["search", "start", "apps", "status", "bell", "tray", "shelf", "desktops", "app", "island"]),
 ];
@@ -106,6 +106,15 @@ pub fn spots_for(z: Option<usize>) -> (&'static [&'static str], &'static [usize]
 /// The names of the sizes an item comes in.
 pub fn size_names(c: &Config, id: &str) -> Vec<&'static str> {
     config::sizes_offered(id).into_iter().map(|s| config::size_word(c, id, s)).collect()
+}
+
+/// Whether an item is offered: a battery only on a PC that has one, the start button only where it is not switched off.
+pub fn offered(c: &Config, id: &str) -> bool {
+    match id {
+        "battery" => crate::sys::status::battery().is_some(),
+        "start" => c.start_button != "none",
+        _ => true,
+    }
 }
 
 pub fn item_label(id: &str) -> &'static str {
@@ -216,6 +225,7 @@ pub fn waits(p: &Place, accounts: &[Account]) -> bool {
         && match p.tool {
             Tool::Claude => !accounts.iter().any(|a| limits::is_claude(&a.id) && a.email.eq_ignore_ascii_case(&p.email)),
             Tool::Codex => !accounts.iter().any(|a| a.id == p.id()),
+            Tool::Antigravity => !accounts.iter().any(|a| limits::is_antigravity(&a.id)),
         }
 }
 
@@ -237,11 +247,15 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "limit_emails" => c.limit_emails,
         "dock_auto_hide" => c.dock_auto_hide,
         "bar_auto_hide" => c.bar_auto_hide,
+        "dock_hide_for_windows" => c.dock_hide_for_windows,
+        "bar_hide_for_windows" => c.bar_hide_for_windows,
         "dock_reserve" => c.dock_reserve,
         "dock_previews" => c.dock_previews,
         "dock_preview_minimized" => c.dock_preview_minimized,
         "dock_apps" => c.dock_apps,
         "dock_hide_minimized" => c.dock_hide_minimized,
+        "dock_separate_windows" => c.dock_separate_windows,
+        "dock_two_rows" => c.dock_two_rows,
         "dock_shelf_keep" => c.dock_shelf_keep,
         "dock_all_monitors" => c.dock_all_monitors,
         "bar_all_monitors" => c.bar_all_monitors,
@@ -256,9 +270,11 @@ pub fn toggle_value(c: &Config, key: &str, sign_in: bool) -> bool {
         "take_win_keys" => c.take_win_keys,
         "take_banners" => c.take_banners,
         "take_osd" => c.take_osd,
+        "desktop_menu" => c.desktop_menu,
         "dock_attention" => c.dock_attention,
         "wallpaper_colours" => c.wallpaper_colours,
         "search_everywhere" => c.search_everywhere,
+        "reverse_levels" => c.reverse_levels,
         k => k.strip_prefix("island_").is_some_and(|i| c.island_shows(i)),
     }
 }
@@ -269,11 +285,15 @@ pub fn flip(c: &mut Config, key: &str) {
         "limit_emails" => &mut c.limit_emails,
         "dock_auto_hide" => &mut c.dock_auto_hide,
         "bar_auto_hide" => &mut c.bar_auto_hide,
+        "dock_hide_for_windows" => &mut c.dock_hide_for_windows,
+        "bar_hide_for_windows" => &mut c.bar_hide_for_windows,
         "dock_reserve" => &mut c.dock_reserve,
         "dock_previews" => &mut c.dock_previews,
         "dock_preview_minimized" => &mut c.dock_preview_minimized,
         "dock_apps" => &mut c.dock_apps,
         "dock_hide_minimized" => &mut c.dock_hide_minimized,
+        "dock_separate_windows" => &mut c.dock_separate_windows,
+        "dock_two_rows" => &mut c.dock_two_rows,
         "dock_shelf_keep" => &mut c.dock_shelf_keep,
         "dock_all_monitors" => &mut c.dock_all_monitors,
         "bar_all_monitors" => &mut c.bar_all_monitors,
@@ -286,9 +306,11 @@ pub fn flip(c: &mut Config, key: &str) {
         "take_win_keys" => &mut c.take_win_keys,
         "take_banners" => &mut c.take_banners,
         "take_osd" => &mut c.take_osd,
+        "desktop_menu" => &mut c.desktop_menu,
         "dock_attention" => &mut c.dock_attention,
         "wallpaper_colours" => &mut c.wallpaper_colours,
         "search_everywhere" => &mut c.search_everywhere,
+        "reverse_levels" => &mut c.reverse_levels,
         k => {
             let Some(id) = k.strip_prefix("island_") else { return };
             // Always in the same order: a switch turned twice changes nothing.
@@ -590,6 +612,7 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
         toggle("dock_auto_hide", "Hide until I touch the edge", "The dock slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
     ];
     if c.dock_auto_hide {
+        v.push(toggle("dock_hide_for_windows", "Only while a window is in its way", "The dock stays out as long as no window lies where it is. It hides when one is moved or opened there, or fills the screen, and comes back when that one is gone. The edge of the screen still brings it back.", "smart intelligent dodge windows overlap cover auto-hide autohide maximised full screen"));
         v.push(seg("dock_delay", "Hide after", "How long the dock stays once the pointer has left it. Instant: it comes and goes at once, with no slide and no wait.", "instant instantly at once animation speed fast delay auto-hide show"));
     } else {
         v.push(toggle("dock_reserve", "Keep windows off it", "Windows stop at the dock. Off: it floats over them.", "take up space reserve float maximised"));
@@ -604,9 +627,11 @@ fn dock_rows(c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
     v.push(toggle("dock_apps", "Show apps", "Pinned apps and open windows. Off: only the start button and the items.", "tiles taskbar"));
     if c.dock_apps {
         v.push(set(Kind::Place, "apps", "Move the apps to", "Among the other items, on the top bar or at an end of the dock. There they are small and do not grow under the pointer. Off: they stay in the middle of the dock.", "apps pinned windows tiles taskbar item place move top bar left centre right corner"));
+        v.push(toggle("dock_separate_windows", "A tile for every window", "An app with several windows has a tile for each, side by side. Off: one tile for each app.", "ungroup group combine never combine separate taskbar buttons individual"));
         v.push(toggle("dock_hide_minimized", "Hide minimized windows", "The dock shows only windows that are not minimized. Alt+Tab, Task View and a click on a pinned app bring the others back.", "minimised minimize taskbar windows shown"));
     }
     v.push(seg("dock_size", "Tile size", "How big the tiles are.", "icons small large"));
+    v.push(toggle("dock_two_rows", "Two rows of small items", "On the dock, tray icons are smaller and in two rows, and the processor is above the memory where they are next to each other. Small tiles have no room for it.", "two rows stack stacked compact tray icons cpu processor memory ram narrow save space"));
     v.push(set(Kind::Slider, "dock_magnify", "Grow under the pointer", "Tiles grow as the pointer passes and push their neighbours aside. Off at the far left.", "magnification magnify zoom"));
     v.push(toggle("dock_attention", "Light up apps that want me", "An app that flashes for your attention has its tile lit until you look at it.", "flash attention blink notification orange highlight"));
     v.push(toggle("dock_previews", "Window previews", "Rest on an app's tile to see its window live beside the dock. Drag one to move its window, to another screen too.", "hover thumbnail peek"));
@@ -651,6 +676,7 @@ fn bar_rows(c: &Config, st: &State) -> Vec<Row> {
         toggle("bar_auto_hide", "Hide until I touch the edge", "The bar slides away when the pointer leaves it. Push the pointer against its edge of the screen to bring it back.", "auto-hide autohide always show behaviour delay"),
     ];
     if c.bar_auto_hide {
+        v.push(toggle("bar_hide_for_windows", "Only while a window is in its way", "The bar stays out as long as no window lies where it is. It hides when one is moved or opened there, or fills the screen, and comes back when that one is gone. The edge of the screen still brings it back.", "smart intelligent dodge windows overlap cover auto-hide autohide maximised full screen"));
         v.push(seg("bar_delay", "Hide after", "How long the bar stays once the pointer has left it. Instant: it comes and goes at once, with no slide and no wait.", "instant instantly at once animation speed fast delay auto-hide show"));
     } else {
         v.push(toggle("bar_reserve", "Keep windows off it", "Windows stop at the bar. Off: it floats over them.", "take up space reserve float maximised"));
@@ -724,6 +750,7 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
             Row::Controls,
             set(Kind::Button("Open"), "edit_controls", "Arrange it in place", "Opens the control centre itself to do the same there. Drag a control out onto the bar or the dock to keep it there too.", "controls edit resize move quick settings"),
             set(Kind::Place, "status", "Its button", "Where the button that opens the control centre is.", "control centre quick settings"),
+            toggle("reverse_levels", "Reverse scrolling for volume and brightness", "Scrolling up over a volume or a brightness turns it down, on the bar, on the dock and in the control centre. Lists and pages scroll as they did.", "scroll wheel mouse trackpad touchpad natural invert inverted direction sound louder quieter"),
         ],
         P_ISLAND => {
             let mut v = vec![Row::Note("The island is for what goes on right now: a running timer, a code to copy, what uses your microphone. Each shows while it lasts and leaves when it is over. The island has the date and time too, unless a Clock is on the dock or the bar: then there is just that one.")];
@@ -846,6 +873,8 @@ pub fn rows(page: usize, dock: bool, c: &Config, st: &State, pins: &[String]) ->
                 v.push(toggle("take_banners", "Notification banners", "Windows' banners are kept off the screen; Hull shows them.", "toast"));
                 v.push(toggle("take_osd", "Volume and brightness pop-ups", "Hull's small pop-up instead of Windows', for the keys too.", "osd"));
             }
+            v.push(Row::Head("Desktop"));
+            v.push(toggle("desktop_menu", "Hull's menu on the desktop", "A right click on an empty part of the desktop opens a short menu of Hull's own: new folder, paste, display settings, personalise and Hull settings. Its last row opens Windows' full menu, and so does Shift with the click. Files and folders keep Windows' menu.", "right click context menu wallpaper background"));
             v.push(Row::Head("Hull itself"));
             v.push(toggle("sign_in", "Start when I sign in", "Windows starts Hull as soon as you sign in. Task Manager's list of startup apps does not show it.", "startup boot login autostart"));
             v.push(toggle("cli_path", "The hull command in terminals", "Adds Hull's folder to your PATH, so a new terminal (or an agent) can run hull. Start with: hull help.", "command line cli path"));
@@ -889,7 +918,7 @@ pub fn find(q: &str, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
 }
 
 fn find_in(q: &str, deep: bool, c: &Config, st: &State, pins: &[String]) -> Vec<Row> {
-    let places = BAR_ITEMS.iter().filter(|b| !matches!(b.0, "status" | "island" | "weather" | "event" | "timer" | "todo" | "limits" | "shelf" | "start" | "apps")).map(|(id, label)| set(Kind::Place, id, label, "Where it is: on the top bar, on the dock, or on neither.", "item add button")).collect::<Vec<_>>();
+    let places = BAR_ITEMS.iter().filter(|b| !matches!(b.0, "status" | "island" | "weather" | "event" | "timer" | "todo" | "limits" | "shelf" | "start" | "apps") && (offered(c, b.0) || c.zone_of(b.0).is_some())).map(|(id, label)| set(Kind::Place, id, label, "Where it is: on the top bar, on the dock, or on neither.", "item add button")).collect::<Vec<_>>();
     let mut sources: Vec<(String, usize, Option<bool>, Vec<Row>)> =
         vec![("Layout, dock".into(), P_LAYOUT, Some(true), dock_rows(c, st, pins)), ("Layout, top bar".into(), P_LAYOUT, Some(false), bar_rows(c, st)), ("Layout, items".into(), P_LAYOUT, None, places)];
     for (p, (_, name, _)) in PAGES.iter().enumerate().skip(1) {
@@ -906,7 +935,7 @@ fn find_in(q: &str, deep: bool, c: &Config, st: &State, pins: &[String]) -> Vec<
                     false
                 }
                 Row::Looks => has(&format!("theme themes look {}", LOOKS.iter().map(|l| l.name).collect::<Vec<_>>().join(" ")), q),
-                Row::Account(_) | Row::Found(_) | Row::Gone(_) => has("ai limits plan accounts claude codex openai anthropic usage add remove", q),
+                Row::Account(_) | Row::Found(_) | Row::Gone(_) => has("ai limits plan accounts claude codex antigravity openai anthropic google gemini usage add remove", q),
                 Row::Controls => has("controls control centre quick settings add remove", q),
                 Row::Set(s) => has(&format!("{} {head} {name} {} {}", s.title, s.words, if deep { s.info.as_str() } else { "" }), q),
                 Row::Key(i) => {
@@ -939,10 +968,10 @@ pub fn pretty_program(p: &str) -> String {
 mod tests {
     use super::*;
 
-    const SETTINGS: [&str; 79] = [
-        "limit_emails", "dock_attention", "wallpaper_colours", "glass", "search_everywhere", "search_web", "search_pos", "search_pin_size", "fahrenheit", "remind", "island_timer", "island_event", "island_in-use", "island_media", "island_codes", "island_shots", "island_agents",
-        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_delay", "dock_reserve", "dock_style", "dock_align",
-        "dock_all_monitors", "dock_windows", "dock_apps", "dock_hide_minimized", "dock_shelf", "dock_shelf_keep", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_delay", "bar_reserve", "bar_style", "bar_size", "bar_all_monitors", "dnd", "note_pos",
+    const SETTINGS: [&str; 85] = [
+        "reverse_levels", "desktop_menu", "limit_emails", "dock_attention", "wallpaper_colours", "glass", "search_everywhere", "search_web", "search_pos", "search_pin_size", "fahrenheit", "remind", "island_timer", "island_event", "island_in-use", "island_media", "island_codes", "island_shots", "island_agents",
+        "accent", "background", "foreground", "icon_color", "font", "mono_font", "text_size", "clock_24h", "corners", "reduce_motion", "dock_edge", "dock_auto_hide", "dock_hide_for_windows", "dock_delay", "dock_reserve", "dock_style", "dock_align",
+        "dock_all_monitors", "dock_windows", "dock_apps", "dock_separate_windows", "dock_two_rows", "dock_hide_minimized", "dock_shelf", "dock_shelf_keep", "dock_size", "dock_magnify", "dock_previews", "dock_preview_minimized", "start_button", "tray", "bar_edge", "bar_auto_hide", "bar_hide_for_windows", "bar_delay", "bar_reserve", "bar_style", "bar_size", "bar_all_monitors", "dnd", "note_pos",
         "osd_pos", "three_click", "four_click", "three_left", "three_right", "three_up", "three_down", "four_left", "four_right", "four_up", "four_down", "takeover", "take_alt_tab", "take_win_keys", "take_banners", "take_osd", "clipboard_history", "clipboard_items", "clipboard_days", "picker_format", "picker_left", "picker_right", "updates", "sign_in", "cli_path",
     ];
 
@@ -1064,6 +1093,32 @@ mod tests {
         assert!(!waits(&claude, &[a("claude-0123abcd.json", "Ana@b.example")]));
         assert!(!waits(&p(Tool::Codex, true, "", Link::Ours), &[a("codex", "")]) && waits(&p(Tool::Codex, false, "", Link::Ours), &[a("codex", "")]));
         assert!(!waits(&p(Tool::Claude, true, "", Link::Can), &[]), "not connected");
+        let agy = p(Tool::Antigravity, true, "", Link::Ours);
+        assert!(waits(&agy, &[a("codex", ""), a("claude.json", "")]) && !waits(&agy, &[a("antigravity-0123abcd.json", "ana@b.example")]));
+    }
+
+    #[test]
+    fn the_search_finds_reversed_scrolling() {
+        let _held = crate::ui::draw::tests::LOOK.lock();
+        // Text is measured, and each test has a thread of its own.
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let st = crate::ui::settings::Settings::create();
+        for q in ["reverse scrolling", "wheel volume", "brightness natural scroll", "trackpad invert"] {
+            assert!(find(q, &Config::default(), &st.s, &[]).iter().any(|r| matches!(r, Row::Set(s) if s.key == "reverse_levels")), "{q}");
+        }
+    }
+
+    #[test]
+    fn the_desktop_menu_is_found() {
+        let (c, st) = (Config::default(), crate::ui::settings::Settings::create());
+        for q in ["right click menu", "desktop menu", "context"] {
+            let v = find(q, &c, &st.s, &[]);
+            assert!(v.iter().any(|r| matches!(r, Row::Set(s) if s.key == "desktop_menu")), "{q}");
+        }
+        let mut c = other();
+        assert!(c.desktop_menu && config::reset_page(&mut c, "system") && !c.desktop_menu);
     }
 
     #[test]

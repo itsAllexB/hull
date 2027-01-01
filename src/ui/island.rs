@@ -76,6 +76,19 @@ impl Island {
 }
 
 impl Island {
+    /// It grows or shrinks to this size; at once where nobody sees it do so: while another bar has what it shows, and for less
+    /// than a pixel (one minute's digits are a hair wider than another's).
+    fn resize(&mut self, w: f32, h: f32, ms: u32) {
+        let seen = self.idle_shown && ((w - self.w.target()).abs() >= 1.0 || (h - self.h.target()).abs() >= 1.0);
+        for (t, to) in [(&mut self.w, w), (&mut self.h, h)] {
+            if seen || !t.done() {
+                t.to(to, ms, Curve::Settle);
+            } else {
+                t.set(to);
+            }
+        }
+    }
+
     /// See `Surface::rest_when_still`.
     pub fn rest_when_still(&mut self) {
         self.surf.rest_when_still();
@@ -311,8 +324,7 @@ pub fn tick() {
                 a.island.row = row;
             }
             let (w, h) = idle_size(a);
-            a.island.w.to(w, 420, Curve::Settle);
-            a.island.h.to(h, 420, Curve::Settle);
+            a.island.resize(w, h, 420);
             gdi::invalidate(a.island.hwnd);
         }
     });
@@ -328,8 +340,7 @@ fn drawn_elsewhere() -> bool {
 pub fn refit() {
     with_app(|a| {
         let (w, h) = idle_size(a);
-        a.island.w.to(w, 300, Curve::Settle);
-        a.island.h.to(h, 300, Curve::Settle);
+        a.island.resize(w, h, 300);
         gdi::invalidate(a.island.hwnd);
         // The bar keeps its place free.
         gdi::invalidate(a.topbar.hwnd);
@@ -378,7 +389,10 @@ fn render(a: &mut App) {
     (is.row, is.hits) = (row, hits);
     let (sx, sy) = origin(&is.surf);
     let s = is.surf.scale;
-    is.surf.present(sx + (is.dx * s) as i32, sy - ((1.0 - reveal) * (geo.strip + 10.0) * s) as i32, 1.0);
+    let off = ((1.0 - reveal) * (geo.strip + 10.0) * s) as i32;
+    // Off its own screen it could be seen on one above it.
+    is.surf.keep_on(super::screens::bounds(gdi::screen(), off));
+    is.surf.present(sx + (is.dx * s) as i32, sy - off, 1.0);
     if moving {
         anim::frame(hwnd);
     }
@@ -452,7 +466,7 @@ fn origin(s: &Surface) -> (i32, i32) {
 fn on_click(x: i32, y: i32, right: bool) {
     // None: beside it. What is live beside the clock, when that was clicked.
     let what = with_app(|a| {
-        let (dx, dy) = a.island.surf.dip(x, y);
+        let (dx, dy) = a.island.surf.spot(x, y);
         a.island.pill.contains(dx, dy).then(|| a.island.hits.iter().find(|h| h.0.contains(dx, dy)).map(|h| h.1).filter(|id| *id != "clock"))
     })
     .flatten();

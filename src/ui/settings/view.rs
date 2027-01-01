@@ -1,14 +1,14 @@
 //! Draws Settings: the sidebar with the search, the page's rows with their controls, and the bar that offers a restart.
 //! What can be clicked, and what Tab goes through, is noted as it is drawn.
 
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_HIDE, ShowWindow};
 
 use super::board::{self, Board, Drop, On};
 use super::model::{self, ADDS, GROUPS, HOSTS, Kind, P_CONTROL, P_LIMITS, P_LOOK, Row, Set, TRAY_OPTS, What};
 use crate::sys::limits::{Link, Place, Tool};
 use crate::util;
 use super::picture::{self, Part, Picture, Strip};
-use super::{Ctl, HEAD, M, PAGES, SIDE, Settings, State, colour, what_of};
+use super::{Ctl, HEAD, M, PAGES, SIDE, Settings, State, colour, place, what_of};
 use crate::ui::anim::{self, Curve, Tween};
 use crate::ui::commands::{self, COMMANDS};
 use crate::ui::config::{self, BAR_ITEMS, BarForm, CONTROLS, Config, Edge, GESTURES};
@@ -72,7 +72,15 @@ pub fn render(a: &mut App) {
             moving |= !t.done();
         }
     }
-    let (w, h) = s.size;
+    // In a place it was given it fills that to its corners: no margin, and nothing round.
+    let ((w, h), zoom) = match s.given {
+        Some(r) => place::filled(r.right - r.left, r.bottom - r.top, gdi::dpi(hwnd) as f32 / 96.0),
+        None => (s.size, 1.0),
+    };
+    surf.set_zoom(zoom);
+    s.drawn = (w, h);
+    let cut = s.cut();
+    let round = if s.given.is_some() { 0.0 } else { round::PANEL };
     let restart = model::at_start(&cfg) != s.started;
     let view = R::new(M + SIDE + 1.0, M + HEAD, w - SIDE - 2.0, h - HEAD - 1.0 - if restart { FOOT } else { 0.0 });
     s.view = view;
@@ -91,13 +99,18 @@ pub fn render(a: &mut App) {
     let scroll = (s.glide.value() * surf.scale).round() / surf.scale;
     let furthest = s.furthest();
     let mut out = None;
-    surf.draw(w + M * 2.0, h + M * 2.0, |c| {
+    surf.draw(w + (M - cut) * 2.0, h + (M - cut) * 2.0, |c| {
         // A window this large says as much with half the way.
-        c.with_transform(0.94 + 0.06 * k, M + w / 2.0, M + h / 2.0, 0.0, 0.0, |c| {
-            c.panel(M, M, w, h, round::PANEL);
+        c.with_transform(0.94 + 0.06 * k, M + w / 2.0, M + h / 2.0, -cut, -cut, |c| {
+            if round > 0.0 {
+                c.panel(M, M, w, h, round);
+            } else {
+                c.ground(M, M, w, h, 0.0);
+                c.rim(M, M, w, h, 0.0);
+            }
             // The sidebar, as round as the window on its left and straight on its right; the edge of the window stays seen around it.
             c.push_clip(R::new(M, M, SIDE, h));
-            c.rrect(M + 1.0, M + 1.0, w - 2.0, h - 2.0, round::PANEL - 1.0, theme::stage().alpha(0.5));
+            c.rrect(M + 1.0, M + 1.0, w - 2.0, h - 2.0, (round - 1.0).max(0.0), theme::stage().alpha(0.5));
             c.pop_clip();
             // The cards are 28 from the page's sides, what is on them and every heading in one line inside that.
             let cx = view.x + 28.0 + PAD;
@@ -149,7 +162,14 @@ pub fn render(a: &mut App) {
             gdi::invalidate(hwnd);
         }
     }
-    surf.present(s.origin.0, s.origin.1, k);
+    if s.given.is_none() {
+        s.outer = (surf.w, surf.h);
+    }
+    let at = s.given.map_or(s.origin, |r| (r.left, r.top));
+    // Minimized it is somewhere else, and Windows puts it back.
+    if !unsafe { IsIconic(hwnd) }.as_bool() {
+        surf.present(at.0, at.1, k);
+    }
     if moving {
         anim::frame(hwnd);
     }
@@ -603,6 +623,9 @@ impl Page<'_> {
             (Tool::Claude, Link::Can) => ("Claude Code can tell Hull its limits, with a paid plan", &[("Connect", Ctl::Found(i, true))]),
             (Tool::Claude, Link::Ours) => ("Connected. Ask it something in a terminal to see its limits", &[("Disconnect", Ctl::Found(i, true))]),
             (Tool::Claude, _) => ("Claude Code has another status line; put Hull's in its place", &[("Copy", Ctl::Found(i, true)), ("Open file", Ctl::Found(i, false))]),
+            (Tool::Antigravity, Link::Can) => ("Its command line tool, agy, can tell Hull its limits", &[("Connect", Ctl::Found(i, true))]),
+            (Tool::Antigravity, Link::Ours) => ("Connected. Ask agy something in a terminal to see its limits", &[("Disconnect", Ctl::Found(i, true))]),
+            (Tool::Antigravity, _) => ("It has another status line; put Hull's in its place", &[("Copy", Ctl::Found(i, true)), ("Open file", Ctl::Found(i, false))]),
             (Tool::Codex, Link::Ours) => ("Nothing yet. Its limits show once you have used it", &[("Remove", Ctl::Found(i, true))]),
             (Tool::Codex, _) => ("Its limits are on this PC already", &[("Add", Ctl::Found(i, true))]),
         };
@@ -1164,7 +1187,7 @@ impl Page<'_> {
     /// What can be added to the one that is chosen.
     fn adder(&mut self, c: &mut Canvas, y: f32) -> f32 {
         let to = if self.s.dock { "Add to the dock" } else { "Add to the top bar" };
-        let of = |ids: &[&'static str]| -> Vec<_> { ids.iter().copied().filter(|id| self.cfg.zone_of(id).is_none()).map(|id| (model::item_label(id).to_string(), topbar::icon_of(id), Ctl::Add(id))).collect() };
+        let of = |ids: &[&'static str]| -> Vec<_> { ids.iter().copied().filter(|id| self.cfg.zone_of(id).is_none() && model::offered(&self.cfg, id)).map(|id| (model::item_label(id).to_string(), topbar::icon_of(id), Ctl::Add(id))).collect() };
         let groups: Vec<_> = ADDS.iter().map(|(name, ids)| (*name, of(ids))).filter(|g| !g.1.is_empty()).collect();
         let mut y = y + 12.0;
         if groups.is_empty() {
@@ -1290,7 +1313,11 @@ impl Page<'_> {
                     let col = if on { theme::on_accent() } else { theme::text() };
                     let fade = if away { 0.3 } else { 1.0 };
                     c.rrect(r.x, r.y, r.w, r.h, round::CHIP, back.alpha(fade));
-                    c.icon(topbar::icon_of(id), r.cx(), r.cy(), r.w * 0.56, col.alpha(fade), 1.6);
+                    if id == "start" && self.cfg.start_button == "hull" {
+                        c.veiled(fade, |c| c.keel(r.inset(r.w * 0.2), theme::icon()));
+                    } else {
+                        c.icon(topbar::icon_of(id), r.cx(), r.cy(), r.w * 0.56, col.alpha(fade), 1.6);
+                    }
                     self.add(r, Ctl::Item(id));
                 }
                 Part::Start => {
@@ -1299,9 +1326,7 @@ impl Page<'_> {
                     }
                     match self.cfg.start_button.as_str() {
                         "hull" => c.app_mark(r),
-                        "search" => c.icon(icon::SEARCH, r.cx(), r.cy(), r.w * 0.6, theme::text(), 1.8),
-                        "image" => c.icon(icon::PERSON, r.cx(), r.cy(), r.w * 0.6, theme::text(), 1.8),
-                        _ => c.icon(icon::WINDOWS, r.cx(), r.cy(), r.w * 0.6, theme::text(), 1.8),
+                        kind => c.icon(topbar::start_icon(kind), r.cx(), r.cy(), r.w * 0.6, theme::text(), 1.8),
                     }
                     self.add(r, Ctl::Start);
                 }

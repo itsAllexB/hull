@@ -642,7 +642,7 @@ fn battery_steps() -> Vec<Step> {
             setup: Box::new(move || {
                 with_app(|a| {
                     for s in [&mut a.taskbar.status, &mut a.quick.snapshot].into_iter().flatten() {
-                        s.battery = Some(Battery { percent: Some(percent), charging, on_ac });
+                        s.battery = Some(Battery { percent: Some(percent), charging, on_ac, left: (!on_ac).then_some(percent as u32 * 5) });
                     }
                     super::gdi::invalidate(a.taskbar.hwnd);
                 });
