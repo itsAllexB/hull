@@ -48,6 +48,7 @@ pub mod icons;
 pub mod idle;
 pub mod opening;
 pub mod overview;
+pub mod more_apps;
 pub mod peek;
 pub mod looks;
 pub mod menu;
@@ -185,6 +186,7 @@ pub struct App {
     pub peek: peek::Peek,
     pub toast: popup::Popup,
     pub power: power_menu::PowerMenu,
+    pub more_apps: more_apps::MoreApps,
     pub menu: menu::Menu,
     pub clip: clipboard::Clip,
     pub capture: capture::Capture,
@@ -302,6 +304,7 @@ pub fn run(opts: Options) {
         peek: peek::Peek::create(),
         toast: popup::Popup::create(popup::Kind::Toast),
         power: power_menu::PowerMenu::create(),
+        more_apps: more_apps::MoreApps::create(),
         menu: menu::Menu::create(),
         clip: clipboard::Clip::create(),
         capture: capture::Capture::create(),
@@ -928,6 +931,10 @@ pub fn close_popups_except(keep: HWND) {
     }
     if keep != pm {
         power_menu::close();
+    }
+    // The panel of the apps without room stays under the menu of one of its tiles.
+    if with_app(|a| a.more_apps.hwnd != keep).unwrap_or(false) && keep != mn {
+        more_apps::close();
     }
     if keep != l {
         launcher::close();

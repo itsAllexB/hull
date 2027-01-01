@@ -273,6 +273,13 @@ the theme's corners too.
   minimizes it or starts it, a right click opens its menu, resting on one shows its windows, and a tile can be dragged
   to a new place among them. They do not grow under the pointer there, and files cannot be dropped on them. Taken off
   (`hull items remove apps`), they are back in the middle of the dock.
+- On the top bar the apps take **the room the other items leave them**, and those keep their size and place. The apps
+  without room are behind a button at the row's end that says how many they are (never one alone: the button takes a
+  tile's place itself). It is lit while the app in front is among them, has the mark of a running app while one of them
+  runs, and is amber while one wants to be looked at. A click opens them in a panel: the same tiles in the same order,
+  larger and with their names, each doing what it does on the bar. A tile is dragged between the bar and the panel too:
+  held over the button for a moment, it opens the panel for itself. A window that is minimized while its tile is in the
+  panel flies to the button.
 - A window that is **minimized** flies to its app's tile, and comes back from it, with the dock at any edge. (Beside
   Explorer, its hidden taskbar would have it fly to the middle of the screen's bottom.)
 - A dock or bar with **nothing on it** is hidden, and Settings says so. It comes out while something is dragged, with a

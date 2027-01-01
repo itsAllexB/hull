@@ -56,6 +56,12 @@ pub fn anchor_at(hwnd: HWND, item: RECT, on_dock: bool) {
     ANCHOR.with(|a| a.set(Some((anchor_of(hwnd, item, on_dock), std::time::Instant::now()))));
 }
 
+/// As `anchor_at`, for an item that is on no bar: in a panel of one's, which says where what opens goes.
+pub fn anchor_given(hwnd: HWND, anchor: Anchor) {
+    point_at(hwnd);
+    ANCHOR.with(|a| a.set(Some((anchor, std::time::Instant::now()))));
+}
+
 /// Forgets what was last clicked: what opens next was asked for another way (a shortcut, the trackpad, the command line). A
 /// click that closed a panel would else still place the next one.
 pub fn forget_anchor() {
@@ -229,6 +235,12 @@ impl Default for Anchor {
     fn default() -> Self {
         Anchor { item: RECT::default(), edge: Edge::Top, line: 0, screen: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, host: None }
     }
+}
+
+/// A panel opens at this anchor without a click on a bar's item having asked for it: its bar is kept shown all the same.
+pub fn hosted(a: Anchor) -> Anchor {
+    HOST.with(|h| h.set(a.host));
+    a
 }
 
 /// The bar the open panel belongs to (kept shown while it is open).

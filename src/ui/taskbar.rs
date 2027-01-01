@@ -101,6 +101,21 @@ fn dimmed(by: f32) -> f32 {
     1.0 - 0.45 * by.clamp(0.0, 1.0)
 }
 
+/// An app's name, for its tile: as "All apps" has it, or its window's title.
+pub fn small_name(a: &App, hit: Hit) -> String {
+    let c = super::config::get();
+    match hit {
+        Hit::Pin(i) => c.dock_pinned.get(i).map(|k| super::pins::name(k, &a.index)).unwrap_or_default(),
+        Hit::Task(h) => {
+            let Some(t) = a.taskbar.tasks.iter().find(|t| t.hwnd == h) else { return String::new() };
+            let id = a.taskbar.app_ids.get(&(h.0 as isize)).cloned().flatten();
+            let key = super::pins::key_of(t.exe.as_deref(), id.as_deref(), &super::pins::own_exe());
+            key.map(|k| super::pins::name(&k, &a.index)).unwrap_or_else(|| t.title.clone())
+        }
+        _ => String::new(),
+    }
+}
+
 /// What resting on an app's tile says, and the command its shortcut belongs to: a pinned app's name; an open one's, where
 /// previews are off (they say it otherwise).
 pub fn tip_text(a: &App, hit: Hit) -> Option<(String, &'static str)> {
@@ -153,6 +168,14 @@ pub struct Small {
 pub struct Smalls {
     pub tiles: Vec<Small>,
     pub drop: Option<Option<Hit>>,
+    /// It is held over the panel of the ones the bar has no room for: it lands among those.
+    pub drop_in_panel: bool,
+}
+
+/// How many of `n` tiles show in a row with room for `slots`. The button the others are behind takes a slot itself, so it
+/// never stands for one tile alone. Pure.
+pub fn shown_of(n: usize, slots: usize) -> usize {
+    if n <= slots { n } else { slots.saturating_sub(1) }
 }
 
 /// Every app as the items show them: the pinned ones, then the open windows, on every screen.
@@ -188,7 +211,7 @@ pub fn smalls(a: &App, cfg: &super::config::Config) -> Smalls {
             }
         })
         .collect();
-    Smalls { tiles, drop: drag.map(|d| d.before) }
+    Smalls { tiles, drop: drag.map(|d| d.before), drop_in_panel: drag.is_some_and(|d| d.panel) }
 }
 
 /// The top bar shows the apps too, where they are among its items: it is drawn again when the docks are.
@@ -196,6 +219,10 @@ fn bar_too(a: &App) {
     if super::config::get().zone_of("apps").is_some_and(|z| z <= 2) {
         for v in &a.topbar.views {
             gdi::invalidate(v.hwnd);
+        }
+        // The ones the bar has no room for, where their panel shows.
+        if !a.more_apps.pres.gone() {
+            gdi::invalidate(a.more_apps.hwnd);
         }
     }
 }
@@ -225,10 +252,22 @@ pub fn small_click(host: HWND, hit: Hit, tile: RECT, right: bool, on_dock: bool)
 /// The pointer rests on an open app's tile among the items (its place on the screen), or on none: its windows show, as
 /// beside the dock.
 pub fn small_hover(host: HWND, on: Option<(Hit, RECT)>, on_dock: bool) {
+    small_peek(on.map(|(h, r)| (h, super::screens::anchor_of(host, r, on_dock))));
+}
+
+/// As `small_hover`, for a tile that is on no bar: its windows show where `Anchor` says.
+pub fn small_peek(on: Option<(Hit, super::screens::Anchor)>) {
     super::peek::hover(match on {
-        Some((h @ Hit::Task(_), r)) => Some((with_app(|a| windows_everywhere(a, h)).unwrap_or_default(), super::screens::anchor_of(host, r, on_dock))),
+        Some((h @ Hit::Task(_), at)) => Some((with_app(|a| windows_everywhere(a, h)).unwrap_or_default(), at)),
         _ => None,
     });
+}
+
+/// The menu of an app's tile that is on no bar, in the panel `host`: it opens where `at` says.
+pub fn small_menu(host: HWND, hit: Hit, at: super::screens::Anchor) {
+    super::peek::close();
+    super::screens::anchor_given(host, at);
+    tile_menu_there(host, hit);
 }
 
 /// A tile among the items that is held: where the press began (screen pixels), whether it is being dragged, and the tile it
@@ -241,6 +280,8 @@ struct SmallDrag {
     before: Option<Hit>,
     /// The tile it would land behind (none: in front of the first).
     after: Option<Hit>,
+    /// It is over the panel of the ones the bar has no room for.
+    panel: bool,
 }
 
 thread_local! {
@@ -257,23 +298,35 @@ fn pointer() -> (i32, i32) {
 
 /// A press on an app's tile among the items: it can be dragged to a new place among the apps.
 pub fn small_press(hit: Hit) {
-    SMALL_DRAG.with(|d| d.set(Some(SmallDrag { hit, from: pointer(), moving: false, before: None, after: None })));
+    SMALL_DRAG.with(|d| d.set(Some(SmallDrag { hit, from: pointer(), moving: false, before: None, after: None, panel: false })));
 }
 
 pub fn small_held() -> bool {
     SMALL_DRAG.with(|d| d.get()).is_some()
 }
 
-/// The tiles a dragged one lands between: in front of the first whose centre is past the pointer (none: after the last), and
-/// behind the one before that (none: in front of the first). `tiles`: the row on the screen, in order. Pure.
-fn small_landing(tiles: &[(RECT, Hit)], dragged: Hit, at: i32, vertical: bool) -> (Option<Hit>, Option<Hit>) {
-    let others: Vec<&(RECT, Hit)> = tiles.iter().filter(|(_, h)| *h != dragged).collect();
-    let n = others.iter().position(|(r, _)| at < if vertical { (r.top + r.bottom) / 2 } else { (r.left + r.right) / 2 }).unwrap_or(others.len());
-    (others.get(n).map(|t| t.1), n.checked_sub(1).and_then(|i| others.get(i)).map(|t| t.1))
+/// A tile among the items is being dragged.
+pub fn small_dragging() -> bool {
+    SMALL_DRAG.with(|d| d.get()).is_some_and(|d| d.moving)
 }
 
-/// The pointer moved with a tile held. Past a few pixels it is dragged: true from then on.
-pub fn small_move(tiles: &[(RECT, Hit)], vertical: bool) -> bool {
+/// Every app's tile among the items, in their order.
+fn small_order() -> Vec<Hit> {
+    with_app(|a| tiles(&a.taskbar, &super::config::get().dock_pinned, |_| true).into_iter().map(|t| t.hit).collect()).unwrap_or_default()
+}
+
+/// The tiles a dragged one lands between, of every app's in their `order`: in front of the first (none: after the last), and
+/// behind the second (none: in front of the first). `rects`: the tiles it is held over, on the screen: the ones from `base`
+/// on in the order, in rows of `per` (columns, where `vertical`). It lands in front of the first of them whose centre is past
+/// the pointer, in the pointer's row; past them all, in front of whatever follows them in the order. Pure.
+fn small_landing(rects: &[RECT], base: usize, order: &[Hit], dragged: Hit, at: (i32, i32), vertical: bool, per: usize) -> (Option<Hit>, Option<Hit>) {
+    let g = (base + super::topbar::place_among(rects, at, vertical, per)).min(order.len());
+    (order[g..].iter().copied().find(|h| *h != dragged), order[..g].iter().rev().copied().find(|h| *h != dragged))
+}
+
+/// The pointer moved with a tile held. Past a few pixels it is dragged: true from then on. `rects`: the tiles it is over, as
+/// `small_landing` takes them; `panel`: they are the ones the bar has no room for, in their panel.
+pub fn small_move(rects: &[RECT], base: usize, vertical: bool, per: usize, panel: bool) -> bool {
     let Some(mut d) = SMALL_DRAG.with(|d| d.get()) else { return false };
     // Let go where no window of Hull's heard of it.
     if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x01) } >= 0 {
@@ -285,7 +338,8 @@ pub fn small_move(tiles: &[(RECT, Hit)], vertical: bool) -> bool {
         return false;
     }
     d.moving = true;
-    (d.before, d.after) = small_landing(tiles, d.hit, if vertical { p.1 } else { p.0 }, vertical);
+    (d.before, d.after) = small_landing(rects, base, &small_order(), d.hit, p, vertical, per);
+    d.panel = panel;
     SMALL_DRAG.with(|s| s.set(Some(d)));
     true
 }
@@ -1946,6 +2000,12 @@ fn tile_menu(dock: HWND, hit: Hit) {
 
 /// The menu of the app's tile at `tile` (screen pixels) on `dock`: a dock, or the top bar where the apps are among its items.
 fn tile_menu_at(dock: HWND, hit: Hit, tile: RECT, on_dock: bool) {
+    super::screens::anchor_at(dock, tile, on_dock);
+    tile_menu_there(dock, hit);
+}
+
+/// The menu of an app's tile, at what was last pointed at (`screens::anchor_at`). `dock`: the window the tile is on.
+fn tile_menu_there(dock: HWND, hit: Hit) {
     use super::menu::Entry;
     const OPEN: u32 = 1;
     const PIN: u32 = 2;
@@ -1958,7 +2018,6 @@ fn tile_menu_at(dock: HWND, hit: Hit, tile: RECT, on_dock: bool) {
     const WINDOW: u32 = 100;
     /// The most of them the menu lists.
     const LISTED: usize = 10;
-    super::screens::anchor_at(dock, tile, on_dock);
     let anchor = super::screens::panel_anchor(&[]);
     let pins = super::config::get().dock_pinned.clone();
     let own = super::pins::own_exe();
@@ -2110,7 +2169,8 @@ fn shorts(r: &RECT) -> [i16; 4] {
 }
 
 /// Where the window `w` has its tile, in screen pixels: on the dock of its screen, or another's. One whose tile is not there
-/// while it is minimized (`hide_minimized`) belongs to the middle of the apps. None: no dock shows apps.
+/// while it is minimized (`hide_minimized`) belongs to the middle of the apps. Where the apps are among the items, its tile
+/// there: on the top bar (or the button its tile is behind), or at an end of a dock. None: nothing shows apps.
 fn tile_place(a: &App, w: HWND) -> Option<RECT> {
     let c = super::config::get();
     if !c.dock_apps {
@@ -2118,8 +2178,13 @@ fn tile_place(a: &App, w: HWND) -> Option<RECT> {
     }
     // Its app's windows have one tile.
     let tile = all_tiles(&a.taskbar, &c.dock_pinned, |_| true).into_iter().find(|t| t.windows.iter().any(|x| x.hwnd == w))?;
-    let on = |v: &DockView| v.hits.iter().find(|(_, h)| matches!(h, Hit::Task(x) if tile.windows.iter().any(|t| t.hwnd == *x))).map(|(r, _)| to_screen(v, *r));
+    let mine = |h: &Hit| matches!(h, Hit::Task(x) if tile.windows.iter().any(|t| t.hwnd == *x));
+    let on = |v: &DockView| v.hits.iter().find(|(_, h)| mine(h) || matches!(h, Hit::Item(x) if x.tile().is_some_and(|t| mine(&t)))).map(|(r, _)| to_screen(v, *r));
     let screen = gdi::monitor_of(w);
+    if c.zone_of("apps").is_some_and(|z| z <= 2) {
+        let group: Vec<HWND> = tile.windows.iter().map(|t| t.hwnd).collect();
+        return super::topbar::tile_place(a, &group, &screen);
+    }
     let docks = &a.taskbar.views;
     let here = docks.iter().find(|v| same(&v.monitor, &screen));
     here.and_then(on).or_else(|| docks.iter().find_map(on)).or_else(|| here.or(docks.first()).filter(|v| v.pill_seen()).map(|v| to_screen(v, middle(v.pill))))
@@ -2575,7 +2640,8 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
         }
         WM_MOUSEMOVE => {
             // An app's tile among the items, dragged to a new place among the apps.
-            if small_held() && small_move(&smalls_on_screen(hwnd), super::config::get().dock_edge.vertical()) {
+            let among = || smalls_on_screen(hwnd).into_iter().map(|t| t.0).collect::<Vec<RECT>>();
+            if small_held() && small_move(&among(), 0, super::config::get().dock_edge.vertical(), among().len().max(1), false) {
                 super::tips::hover(None);
                 super::peek::close();
                 with_app(|a| {
@@ -3097,15 +3163,38 @@ mod gesture_tests {
     fn a_tile_among_the_items_lands_in_front_of_the_first_centre_past_the_pointer() {
         let at = |x: i32| RECT { left: x, top: 0, right: x + 30, bottom: 26 };
         let row = [(at(0), Hit::Pin(0)), (at(30), Hit::Pin(1)), (at(60), Hit::Pin(2))];
-        assert_eq!(small_landing(&row, Hit::Pin(2), 10, false), (Some(Hit::Pin(0)), None));
-        assert_eq!(small_landing(&row, Hit::Pin(0), 40, false), (Some(Hit::Pin(1)), None));
-        assert_eq!(small_landing(&row, Hit::Pin(0), 50, false), (Some(Hit::Pin(2)), Some(Hit::Pin(1))));
+        let order = [Hit::Pin(0), Hit::Pin(1), Hit::Pin(2)];
+        let rects = row.map(|t| t.0);
+        let lands = |dragged, x| small_landing(&rects, 0, &order, dragged, (x, 10), false, 3);
+        assert_eq!(lands(Hit::Pin(2), 10), (Some(Hit::Pin(0)), None));
+        assert_eq!(lands(Hit::Pin(0), 40), (Some(Hit::Pin(1)), None));
+        assert_eq!(lands(Hit::Pin(0), 50), (Some(Hit::Pin(2)), Some(Hit::Pin(1))));
         // Past the last centre: at the end. The dragged tile itself is no place to land.
-        assert_eq!(small_landing(&row, Hit::Pin(0), 80, false), (None, Some(Hit::Pin(2))));
-        assert_eq!(small_landing(&row, Hit::Pin(2), 70, false), (None, Some(Hit::Pin(1))));
+        assert_eq!(lands(Hit::Pin(0), 80), (None, Some(Hit::Pin(2))));
+        assert_eq!(lands(Hit::Pin(2), 70), (None, Some(Hit::Pin(1))));
         // Down a bar at a side, by the tiles' height.
         let col = [(RECT { left: 0, top: 0, right: 26, bottom: 30 }, Hit::Pin(0)), (RECT { left: 0, top: 30, right: 26, bottom: 60 }, Hit::Pin(1))];
-        assert_eq!(small_landing(&col, Hit::Pin(1), 5, true), (Some(Hit::Pin(0)), None));
+        assert_eq!(small_landing(&col.map(|t| t.0), 0, &order[..2], Hit::Pin(1), (10, 5), true, 2), (Some(Hit::Pin(0)), None));
+    }
+
+    #[test]
+    fn a_tile_lands_among_the_ones_the_bar_has_no_room_for() {
+        // Five apps: the bar shows two, the panel the other three in rows of two.
+        let order = [Hit::Pin(0), Hit::Pin(1), Hit::Pin(2), Hit::Pin(3), Hit::Pin(4)];
+        let at = |x: i32, y: i32| RECT { left: x, top: y, right: x + 70, bottom: y + 70 };
+        let bar = [RECT { left: 0, top: 0, right: 30, bottom: 26 }, RECT { left: 30, top: 0, right: 60, bottom: 26 }];
+        let panel = [at(0, 100), at(70, 100), at(0, 170)];
+        // Past the bar's last tile is in front of the panel's first, not after the last of all.
+        assert_eq!(small_landing(&bar, 0, &order, Hit::Pin(0), (58, 10), false, 2), (Some(Hit::Pin(2)), Some(Hit::Pin(1))));
+        // Over the panel: in the pointer's row, in front of the first centre past it.
+        assert_eq!(small_landing(&panel, 2, &order, Hit::Pin(0), (10, 110), false, 2), (Some(Hit::Pin(2)), Some(Hit::Pin(1))));
+        assert_eq!(small_landing(&panel, 2, &order, Hit::Pin(0), (80, 110), false, 2), (Some(Hit::Pin(3)), Some(Hit::Pin(2))));
+        assert_eq!(small_landing(&panel, 2, &order, Hit::Pin(0), (130, 110), false, 2), (Some(Hit::Pin(4)), Some(Hit::Pin(3))));
+        assert_eq!(small_landing(&panel, 2, &order, Hit::Pin(0), (60, 200), false, 2), (None, Some(Hit::Pin(4))));
+        // One of the panel's own, taken to the bar.
+        assert_eq!(small_landing(&bar, 0, &order, Hit::Pin(4), (5, 10), false, 2), (Some(Hit::Pin(0)), None));
+        // The count: a button for the rest takes a slot, and never stands for one tile.
+        assert_eq!((shown_of(5, 5), shown_of(5, 4), shown_of(5, 2), shown_of(5, 1), shown_of(5, 0), shown_of(0, 3)), (5, 3, 1, 0, 0, 0));
     }
 
     #[test]

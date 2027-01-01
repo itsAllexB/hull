@@ -128,6 +128,8 @@ pub enum Hit {
     /// An app's tile, where the apps are among the items: its first window, or a pinned app that is not running.
     Task(HWND),
     Pin(usize),
+    /// The button the apps without room are behind.
+    Rest,
     Media,
     Clock,
     App,
@@ -182,7 +184,7 @@ pub fn item_of(hit: Hit) -> Option<&'static str> {
         }
         Hit::Search => "search",
         Hit::Start => "start",
-        Hit::Task(_) | Hit::Pin(_) => "apps",
+        Hit::Task(_) | Hit::Pin(_) | Hit::Rest => "apps",
         Hit::Media => "media",
         Hit::More => "tray",
         Hit::Awake => "awake",
@@ -273,11 +275,14 @@ pub struct BarView {
     slots: Vec<(usize, usize, R)>,
     /// How far left of `rest`, and above it, the picture begins (in the bar's DIPs).
     lead: (f32, f32),
+    /// Where the apps are among its items: how many tiles it shows, and how many are behind the button for the rest (not
+    /// known before it is drawn).
+    apps_cut: (usize, usize),
 }
 
 impl BarView {
     fn new(hwnd: HWND, monitor: RECT) -> BarView {
-        BarView { hwnd, monitor, surf: Surface::new(hwnd), hits: Vec::new(), hover: None, pressed: None, rest: RECT::default(), hidden_for_fullscreen: false, slots: Vec::new(), lead: (0.0, 0.0) }
+        BarView { hwnd, monitor, surf: Surface::new(hwnd), hits: Vec::new(), hover: None, pressed: None, rest: RECT::default(), hidden_for_fullscreen: false, slots: Vec::new(), lead: (0.0, 0.0), apps_cut: (0, usize::MAX) }
     }
 
     /// Hidden under a full-screen app, or back from under it.
@@ -303,6 +308,8 @@ pub struct Topbar {
     desk_x: Tween,
     /// The tray arrow: 0 pointing down (closed), 1 up (open).
     arrow: Tween,
+    /// The button for the apps without room lights for a moment when one more goes behind it.
+    rest_pulse: Tween,
     pub title: String,
     /// Tray icon owners' program names (lower case), and which programs Windows promotes.
     exes: HashMap<u32, String>,
@@ -360,6 +367,7 @@ impl Topbar {
             desks: (1, 0),
             desk_x: Tween::new(0.0),
             arrow: Tween::new(0.0),
+            rest_pulse: Tween::new(0.0),
             title: String::new(),
             exes: HashMap::new(),
             promoted: Vec::new(),
@@ -737,6 +745,12 @@ pub struct Ctx {
     start_image: Option<std::sync::Arc<sys::image::Image>>,
     /// The apps, when they are an item here.
     apps: Option<super::taskbar::Smalls>,
+    /// How many tiles the apps have room for here. With fewer than there are apps, one of them is the button the rest are
+    /// behind.
+    apps_slots: usize,
+    /// The panel of the apps without room is open, and how far the button for them is lit because one more went behind it.
+    rest_open: bool,
+    rest_pulse: f32,
 }
 
 impl Ctx {
@@ -778,6 +792,13 @@ impl Ctx {
     }
 
     /// The length of an item that is one icon.
+    /// Where the apps are an item here: how many of their tiles show, and how many are behind the button for the rest.
+    fn apps_cut(&self) -> (usize, usize) {
+        let n = self.apps.as_ref().map_or(0, |a| a.tiles.len());
+        let shown = super::taskbar::shown_of(n, self.apps_slots);
+        (shown, n - shown)
+    }
+
     fn one(&self) -> f32 {
         if self.on_dock { self.half * 2.0 } else { 30.0 }
     }
@@ -1136,7 +1157,10 @@ fn width_of(item: &str, cx: &Ctx) -> f32 {
         "clock" => draw::measure(&cx.clock, &super::island::time_t()) + 20.0,
         "search" => worded("search"),
         "start" if cx.cfg.start_button != "none" => cx.one(),
-        "apps" => cx.apps.as_ref().map(|a| a.tiles.len() as f32 * cx.one()).unwrap_or(0.0),
+        "apps" => {
+            let (shown, rest) = cx.apps_cut();
+            (shown + usize::from(rest > 0)) as f32 * cx.one()
+        }
         "media" => match &cx.media {
             Some(m) if !m.title.is_empty() && v => cx.one(),
             Some(m) if !m.title.is_empty() => match cx.size("media") {
@@ -1318,10 +1342,12 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 c.rrect(r.x + dx, r.y + dy, r.w - dx * 2.0, r.h - dy * 2.0, 1.0, theme::accent());
             };
             let mut tx = x;
-            for t in &row.tiles {
+            let (shown, rest) = cx.apps_cut();
+            let here = !row.drop_in_panel;
+            for t in row.tiles.iter().take(shown) {
                 let Some(h) = Hit::of_tile(t.hit) else { continue };
                 let r = cx.slot(tx, l, cc);
-                if row.drop == Some(Some(t.hit)) {
+                if here && row.drop == Some(Some(t.hit)) {
                     lands(c, tx);
                 }
                 let (hv, pr) = is(h);
@@ -1368,8 +1394,36 @@ fn draw_item(c: &mut draw::Canvas, item: &str, x: f32, w: f32, cc: f32, cx: &Ctx
                 hits.push((r, h));
                 tx += l;
             }
-            if row.drop == Some(None) {
+            // After the last tile here: in front of the first one that has no room, where there are such.
+            if here && row.drop.is_some_and(|d| d == row.tiles.get(shown).map(|t| t.hit)) {
                 lands(c, tx);
+            }
+            if rest > 0 {
+                // The apps without room: how many, and what is among them.
+                let behind = &row.tiles[shown..];
+                let (active, asks, running) = (behind.iter().any(|t| t.active), behind.iter().any(|t| t.asks), behind.iter().any(|t| t.running));
+                let r = cx.slot(tx, l, cc);
+                let (hv, pr) = is(Hit::Rest);
+                button(c, cx, r, hv || active, pr, cx.rest_open, |c| {
+                    let (b, rad) = lit(cx, r);
+                    if asks {
+                        c.rrect(b.x, b.y, b.w, b.h, rad, theme::low().alpha(0.3));
+                    } else if cx.rest_pulse > 0.0 {
+                        c.rrect(b.x, b.y, b.w, b.h, rad, theme::accent().alpha(0.45 * cx.rest_pulse));
+                    }
+                    let col = if cx.rest_open || hv || active { theme::text() } else { theme::muted() };
+                    c.text(&format!("+{rest}"), r.x, r.y, r.w, r.h, &Text::new(if rest > 9 { 10.5 } else { 11.5 }, col).w(600).center().num());
+                });
+                let u = if v { r.cy() } else { r.cx() };
+                if asks {
+                    bar(c, u, long, theme::low());
+                } else if active {
+                    bar(c, u, long, theme::accent());
+                } else if running {
+                    let (px, py) = if v { (ac, u) } else { (u, ac) };
+                    c.circle(px, py, th / 2.0, theme::muted());
+                }
+                hits.push((r, Hit::Rest));
             }
         }
         "media" => {
@@ -1586,7 +1640,7 @@ pub fn drop_parts(len: f32, island: Option<f32>, end: f32) -> [(f32, f32); 3] {
 /// Draws every screen's bar (a redraw of any of them draws them all).
 fn render(a: &mut App) {
     // Slid away, nobody sees it change: it is drawn as it comes out.
-    let away = a.bar_reveal.away(a.topbar.views.len()).filter(|_| !a.topbar.flyout.pres.open && a.topbar.flyout.pres.gone());
+    let away = a.bar_reveal.away(a.topbar.views.len()).filter(|_| !a.topbar.flyout.pres.open && a.topbar.flyout.pres.gone() && a.more_apps.pres.gone());
     if away.is_some() && away == a.topbar.away {
         return;
     }
@@ -1650,6 +1704,9 @@ pub fn item_ctx(a: &mut App, hover: Option<Hit>, pressed: Option<Hit>, on_dock: 
         shelf: cfg.zone_of("shelf").filter(|z| (*z > 2) == on_dock).map(|_| super::shelf::item(a)),
         start_image: a.taskbar.start_image.as_ref().filter(|(p, _)| *p == cfg.start_image).map(|(_, i)| i.clone()),
         apps: cfg.zone_of("apps").filter(|z| (*z > 2) == on_dock && cfg.dock_apps).map(|_| super::taskbar::smalls(a, &cfg)),
+        apps_slots: usize::MAX,
+        rest_open: a.more_apps.pres.open,
+        rest_pulse: 0.0,
         cfg,
     }
 }
@@ -1773,14 +1830,38 @@ fn render_view(a: &mut App, vi: usize) {
     // Its length along the edge.
     let width = if vert { rest.bottom - rest.top } else { rest.right - rest.left } as f32 / scale;
     let zones = [cfg.left.clone(), cfg.center.clone(), cfg.right.clone()];
+    let long = |items: &Vec<String>, ctx: &Ctx| {
+        let sized: Vec<(&str, f32)> = items.iter().map(|i| (i.as_str(), width_of(i, ctx))).filter(|(_, w)| *w > 0.0).collect();
+        let runs = runs(&sized, pad);
+        runs.iter().map(|r| r.width).sum::<f32>() + RUN_GAP * runs.len().saturating_sub(1) as f32
+    };
+    let fit = |ctx: &Ctx| fits(long(&zones[0], ctx), long(&zones[1], ctx), long(&zones[2], ctx), width, side);
+    // The apps take the room the other items leave them, before any of those gives way: the tiles without room are behind
+    // a button, and the others keep their place.
+    let apps = ctx.apps.as_ref().map_or(0, |a| a.tiles.len());
+    ctx.apps_slots = apps;
+    if apps > 1 && !fit(&ctx) {
+        let (mut least, mut most) = (1, apps - 1);
+        while least < most {
+            ctx.apps_slots = (least + most).div_ceil(2);
+            if fit(&ctx) { least = ctx.apps_slots } else { most = ctx.apps_slots - 1 }
+        }
+        ctx.apps_slots = least;
+    }
+    let cut = ctx.apps_cut();
+    {
+        let tb = &mut a.topbar;
+        let before = std::mem::replace(&mut tb.views[vi].apps_cut, cut).1;
+        if cut.1 > before {
+            tb.rest_pulse.set(1.0);
+            tb.rest_pulse.to(0.0, 900, anim::Curve::InOut);
+        }
+        ctx.rest_pulse = tb.rest_pulse.value();
+    }
+    let moving = moving || !a.topbar.rest_pulse.done();
     for step in 0..3 {
         ctx.squeeze = step;
-        let long = |items: &Vec<String>| {
-            let sized: Vec<(&str, f32)> = items.iter().map(|i| (i.as_str(), width_of(i, &ctx))).filter(|(_, w)| *w > 0.0).collect();
-            let runs = runs(&sized, pad);
-            runs.iter().map(|r| r.width).sum::<f32>() + RUN_GAP * runs.len().saturating_sub(1) as f32
-        };
-        if fits(long(&zones[0]), long(&zones[1]), long(&zones[2]), width, side) {
+        if fit(&ctx) {
             break;
         }
     }
@@ -2121,6 +2202,7 @@ pub fn say(a: &App, hit: Hit) -> (String, &'static str) {
         Hit::Battery | Hit::Ctl("battery") => (a.taskbar.status.as_ref().and_then(|s| s.battery).map(|b| b.said()).unwrap_or_else(|| "Battery".into()), "control"),
         Hit::Bell => ("Notifications".into(), "notifications"),
         Hit::Search | Hit::Start => ("Search".into(), "search"),
+        Hit::Rest => (a.topbar.views.iter().map(|v| v.apps_cut.1).find(|n| *n > 0 && *n != usize::MAX).map(|n| format!("{n} more apps")).unwrap_or_default(), ""),
         // An app's tile says what the dock's would.
         Hit::Task(_) | Hit::Pin(_) => hit.tile().and_then(|t| super::taskbar::tip_text(a, t)).unwrap_or_default(),
         Hit::Shelf => ("Shelf".into(), "shelf"),
@@ -2199,6 +2281,8 @@ pub fn item_click(from: HWND, hit: Hit, r: RECT, right: bool, double: bool, on_d
         // The start button does what it does beside the apps: the search, and the power menu on a right click.
         Hit::Start if right => super::power_menu::toggle(None),
         Hit::Start => super::launcher::toggle(),
+        // The apps without room: their panel, at the button.
+        Hit::Rest => super::more_apps::toggle(from),
         _ if right => super::item_menu::for_item(item_of(hit).unwrap_or("tray"), super::screens::panel_anchor(&[])),
         Hit::Awake if !right => super::quick::run("awake"),
         Hit::Net | Hit::Sound | Hit::Battery if !right => super::quick::toggle(),
@@ -2271,6 +2355,14 @@ pub fn shot_hover(item: &str) {
     });
 }
 
+/// Where the app with these windows has its tile on a top bar (the one of `screen` first), in screen pixels: the tile, or
+/// the button it is behind with the others the bar has no room for.
+pub fn tile_place(a: &App, windows: &[HWND], screen: &RECT) -> Option<RECT> {
+    let on = |v: &BarView| v.hits.iter().find(|(_, h)| matches!(h, Hit::Task(x) if windows.contains(x))).or_else(|| v.hits.iter().find(|h| h.1 == Hit::Rest)).map(|(r, _)| to_screen(v, *r));
+    let bars = &a.topbar.views;
+    bars.iter().filter(|v| v.monitor == *screen).chain(bars.iter().filter(|v| v.monitor != *screen)).find_map(on)
+}
+
 /// The apps' tiles on this bar, in screen pixels, in their order.
 fn tiles_on_screen(hwnd: HWND) -> Vec<(RECT, super::taskbar::Hit)> {
     with_app(|a| {
@@ -2281,6 +2373,28 @@ fn tiles_on_screen(hwnd: HWND) -> Vec<(RECT, super::taskbar::Hit)> {
     })
     .flatten()
     .unwrap_or_default()
+}
+
+/// A held app's tile moved (see `taskbar::small_move`): over the panel of the apps without room it lands among those, else
+/// among the tiles of this bar.
+pub fn small_dragged(bar: HWND) -> bool {
+    let moved = match super::more_apps::under_pointer() {
+        Some((rects, base, per)) => super::taskbar::small_move(&rects, base, false, per, true),
+        None => {
+            let rects: Vec<RECT> = tiles_on_screen(bar).into_iter().map(|t| t.0).collect();
+            super::taskbar::small_move(&rects, 0, config::get().bar_edge.vertical(), rects.len().max(1), false)
+        }
+    };
+    if moved {
+        super::more_apps::redraw();
+        gdi::invalidate(bar);
+    }
+    moved
+}
+
+/// How many of the apps' tiles this bar shows itself, and how many are behind its button for the rest.
+pub fn apps_cut_of(tb: &mut Topbar, bar: HWND) -> (usize, usize) {
+    tb.view(bar).map(|v| v.apps_cut).filter(|c| c.1 != usize::MAX).unwrap_or((usize::MAX, 0))
 }
 
 fn screen_rect(hwnd: HWND, r: R) -> RECT {
@@ -2414,7 +2528,7 @@ fn where_now(who: (u32, u32)) -> Option<usize> {
 
 /// The place among icons laid out in rows (or columns, `vert`) of `per` that a drop at `pt` is in front of: before the first
 /// one whose middle is past the pointer, in the pointer's own row. Pure.
-fn place_among(rects: &[RECT], pt: (i32, i32), vert: bool, per: usize) -> usize {
+pub fn place_among(rects: &[RECT], pt: (i32, i32), vert: bool, per: usize) -> usize {
     for (row, rs) in rects.chunks(per.max(1)).enumerate() {
         let last = (row + 1) * per.max(1) >= rects.len();
         let end = rs.iter().map(|r| if vert { r.right } else { r.bottom }).max().unwrap_or(0);
@@ -2842,12 +2956,18 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             tray_press(h.filter(|_| msg == WM_LBUTTONDOWN));
+            // A press anywhere else on the bar puts the panel of the apps without room away; one on a tile may take it there.
+            if !matches!(h, Some(Hit::Task(_) | Hit::Pin(_) | Hit::Rest)) {
+                super::more_apps::close();
+            }
             // Any other item can be dragged along the bar, to the dock, into the control centre, or off the bar.
             if (h, msg) == (Some(Hit::Shelf), WM_LBUTTONDOWN) {
                 super::shelf::press_tile();
             } else if let Some(t) = h.filter(|_| msg == WM_LBUTTONDOWN).and_then(Hit::tile) {
                 // An app's tile moves among the apps; the apps as a whole are moved in Settings.
                 super::taskbar::small_press(t);
+            } else if h == Some(Hit::Rest) {
+                // No item to drag: the apps as a whole are moved in Settings.
             } else if let Some(item) = h.filter(|_| msg == WM_LBUTTONDOWN).and_then(item_of) {
                 super::itemdrag::press(super::itemdrag::Source::Item(item.to_string()));
             }
@@ -2862,6 +2982,7 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             }
             super::shelf::release();
             if msg == WM_LBUTTONUP && (slide_end() || drag_end() || super::itemdrag::release() || super::taskbar::small_release()) {
+                super::more_apps::drag_ended();
                 with_app(|a| {
                     if let Some(v) = a.topbar.view(hwnd) {
                         v.pressed = None;
@@ -2898,9 +3019,11 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
             drag_move();
         }
         // An app's tile, dragged to a new place among the apps.
-        WM_MOUSEMOVE if super::taskbar::small_held() && super::taskbar::small_move(&tiles_on_screen(hwnd), config::get().bar_edge.vertical()) => {
+        WM_MOUSEMOVE if super::taskbar::small_held() && small_dragged(hwnd) => {
             super::tips::hover(None);
             super::peek::close();
+            // Held over the button for the rest, their panel opens for it.
+            super::more_apps::dragged_over(hwnd, hit_at(hwnd, x, y).filter(|(h, _)| *h == Hit::Rest).map(|(_, r)| screen_rect(hwnd, r)));
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
                     (v.pressed, v.hover) = (None, None);
@@ -2937,7 +3060,10 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
         _ => {
             // WM_MOUSELEAVE
             super::tips::hover(None);
-            super::taskbar::small_hover(hwnd, None, false);
+            // Gone to the panel of the apps without room, the pointer may rest on a tile there already: its windows stay.
+            if !super::more_apps::has_pointer() {
+                super::taskbar::small_hover(hwnd, None, false);
+            }
             with_app(|a| {
                 if let Some(v) = a.topbar.view(hwnd) {
                     v.hover = None;
@@ -3129,6 +3255,9 @@ mod tests {
             shelf: None,
             start_image: None,
             apps: None,
+            apps_slots: usize::MAX,
+            rest_open: false,
+            rest_pulse: 0.0,
             cfg: std::rc::Rc::new(cfg),
         }
     }
